@@ -722,6 +722,10 @@ class CompilerVisitor(NodeVisitor):
         # scalar_vars which also holds numeric intermediates and drawing/array handles.
         self.string_scalars: set[str] = set()
         self.import_aliases: set[str] = set()  # library import aliases (ae, activation, …)
+        # Names assigned from an unknown ``alias.ctor(...)`` call: interpret models
+        # the result as a chainable empty-collection stub (``_StubLib``); the
+        # compiler tracks them so ``x.field.size()`` lowers to 0, not na.
+        self.library_stub_vars: set[str] = set()
         self._expr_cum_i: int = 0  # synthetic state arrays for cum(expr)
         self._expr_src_i: int = 0  # synthetic series for non-array TA sources
         self._ta_state_i: int = 0  # synthetic fixed-size state for incremental TA
@@ -2620,6 +2624,21 @@ class CompilerVisitor(NodeVisitor):
             return ""
 
         name = node.target.id
+        # Library stub object: ``x = lib.ctor(...)`` with no inlined library
+        # method for ``ctor``. Interpret returns a chainable stub whose
+        # ``size``/``length``/``len`` are 0; remember the name so a stub field
+        # size (``zigZag.pivots.size()``) reaches the same runtime.error.
+        _rhs = getattr(node, "value", None)
+        if (
+            isinstance(_rhs, ast.Call)
+            and isinstance(_rhs.func, ast.Attribute)
+            and isinstance(_rhs.func.value, ast.Name)
+            and _rhs.func.value.id in self.import_aliases
+            and (_rhs.func.value.id, _rhs.func.attr) not in self.library_methods
+        ):
+            self.library_stub_vars.add(name)
+        else:
+            self.library_stub_vars.discard(name)
         if (
             not self.in_function
             and not self.object_mode
@@ -5924,6 +5943,12 @@ class CompilerVisitor(NodeVisitor):
                     return "np.nan"
             elif isinstance(func.value, ast.Name) and func.value.id in _NS:
                 func_name = f"{func.value.id}_{func.attr}"
+            elif func.attr in ("size", "length", "len") and self._is_library_stub_receiver(func.value):
+                # Interpret's import stub returns 0 for ``size``/``length``/``len``
+                # on any member chain. Mirror it so ``zigZag.pivots.size() < 2``
+                # triggers the script's own runtime.error instead of na < 2.
+                self.object_mode = True
+                return "0"
             elif func.attr in _METHOD_TA:
                 # Method-style TA: ``(expr).rma(p)`` → ta.rma(expr, p)
                 method_src = self.visit(func.value)
@@ -6114,7 +6139,12 @@ class CompilerVisitor(NodeVisitor):
         # Instance-form UDF/UDT method whose name matches a builtin
         # (``b.plot()``, ``t.alert()``): the method must win over builtin
         # lowering, which only sees ``func_name`` and would otherwise hijack it.
-        if method_src is not None and func_name in self.user_funcs:
+        # Require a formal the receiver can bind to: a zero-arg free UDF
+        # (``update()``) must not capture ``obj.update()`` on a library/UDT
+        # stub — that emitted a 1-arg call to the generated function and raised
+        # ``TypeError`` instead of returning na. Fall through to the zero-formal
+        # guard below, which emits ``None``.
+        if method_src is not None and func_name in self.user_funcs and self._udf_formal_count(func_name) >= 1:
             return self._emit_user_func_call(func_name, args, kwargs, arg_nodes=arg_nodes)
 
         # Bare collection verbs: push(arr, x) / put(map, k, v) / cell(...)
@@ -8070,6 +8100,14 @@ class CompilerVisitor(NodeVisitor):
         # (``float(None)`` in ta.cross / plot / series stores).
         # Multi-unpack destinations need a sequence; single assign gets None.
         return "None"
+
+    def _is_library_stub_receiver(self, expr) -> bool:
+        """True for ``x`` / ``x.field`` where ``x`` is an import-stub object."""
+        if isinstance(expr, ast.Name):
+            return expr.id in self.library_stub_vars
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            return expr.value.id in self.library_stub_vars
+        return False
 
     def _call_prefers_array_method(self, func: ast.Attribute) -> bool:
         """True when ``recv.verb()`` is a collection builtin, not a user method."""
