@@ -1151,6 +1151,56 @@ def _ohlcv_pack_cached(
     return packed
 
 
+def _host_extra_columns(
+    ohlcv_data: list[dict],
+    timeframe: Any,
+    names: tuple[str, ...] | list[str],
+) -> dict[str, Any]:
+    """Build per-bar float64 host columns for the compile path.
+
+    Mirrors interpret semantics so both backends agree:
+
+    * ``aggressor_side`` — only on the ``1T`` timeframe; 1/2 per bar, NaN
+      otherwise (no carry-forward).
+    * ``bid`` / ``ask`` — the bar's value when the key is present (non-numeric
+      or ``None`` resets to NaN), otherwise the last seen value (NaN before the
+      first key), matching the host's ``self._bid`` / ``self._ask`` ingest.
+
+    Only the names the compiled script actually reads are built.
+    """
+    import numpy as np
+
+    wanted = set(names)
+    if not wanted:
+        return {}
+    n = len(ohlcv_data)
+    out: dict[str, Any] = {}
+    if "aggressor_side" in wanted:
+        aggressor = np.full(n, np.nan, dtype=np.float64)
+        if str(timeframe or "").strip().upper() == "1T":
+            for i, bar in enumerate(ohlcv_data):
+                if isinstance(bar, dict):
+                    raw = bar.get("aggressor_side")
+                    if raw in (1, 2):
+                        aggressor[i] = float(raw)
+        out["aggressor_side"] = aggressor
+    for name in ("bid", "ask"):
+        if name not in wanted:
+            continue
+        col = np.full(n, np.nan, dtype=np.float64)
+        last = float("nan")
+        for i, bar in enumerate(ohlcv_data):
+            if isinstance(bar, dict) and name in bar:
+                raw = bar[name]
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                    last = float(raw)
+                else:
+                    last = float("nan")
+            col[i] = last
+        out[name] = col
+    return out
+
+
 def _parse_script_header_fields(source_code: str) -> dict[str, Any]:
     """Best-effort declaration fields for compile-path series envelope.
 
@@ -4249,6 +4299,11 @@ class Runtime:
                     self._bid = bar["bid"]
                 if "ask" in bar:
                     self._ask = bar["ask"]
+                # Expose the ingested quotes per bar (Feb 2025 feature). Written
+                # after ingestion so the current bar's values win; mirrors the
+                # compile host-column transport so both backends agree.
+                context["bid"] = self._bid
+                context["ask"] = self._ask
 
             # Historical bars: match the compile broker's begin_bar leg-extreme
             # update (before pending fills) so a held trade accumulates bar
@@ -4988,6 +5043,11 @@ class Runtime:
                 # execute_script_compiled prologue since v63, so sharing the
                 # cached instance across runs is safe.
                 compiled = compiled._object_mode_for_realtime()
+            extra_columns = (
+                _host_extra_columns(ohlcv_data, getattr(self, "timeframe", None), compiled.host_column_names)
+                if compiled.host_column_names
+                else None
+            )
             series_map = compiled.run(
                 opens,
                 highs,
@@ -5000,6 +5060,7 @@ class Runtime:
                 data_feed=data_feed,
                 feed_symbol=str(getattr(self, "symbol", "") or ""),
                 data_provider=data_provider,
+                extra_columns=extra_columns,
             )
         except Exception as e:
             run_ms = (time.perf_counter() - t_run0) * 1000.0

@@ -7,7 +7,7 @@ tags: [code, pynescript]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-13T13:46:36Z
+  at: 2026-12-09T13:58:03Z
 sources:
   - id: tree
     resource: "src/pynescript"
@@ -22,6 +22,7 @@ okf_lock: generated
 - `__init__.py`
 - `__main__.py` — PyneGroup, check_cmd, cli, compile_cmd, convert_cmd, data, download_builtins_cmd, format_cmd, info_cmd, lint, optimize_cmd, parse_and_dump
 - `debug.py` — debug_enabled, debug_scopes, reset_debug_caches, scope_enabled, scoped_debug
+- `host_columns.py` — host_column_array_name, host_column_names_from_code
 - `stats.py` — count, dec_gauge, inc_gauge, latency, max_gauge, reset, set_gauge, snapshot, started_at, timer, uptime_seconds
 - `strategy_risk_core.py` — StrategyBracketCore, StrategyRiskCore
 

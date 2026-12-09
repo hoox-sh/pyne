@@ -86,6 +86,10 @@ _Avoid_: trade, order, signal
 The current 1T aggressor classification: 1 when the buyer removes liquidity, 2 when the seller does, and na when unknown, absent, or off the 1T timeframe.
 _Avoid_: aggressor flag, aggressor direction
 
+**Host column**:
+A named per-bar float64 series supplied by the host to the compiler (`aggressor_side`, `bid`, `ask`), read as `<name>[__bar_idx]` and na when the host omits it; interpret exposes the same names so both backends agree.
+_Avoid_: extra array, side channel, tick column
+
 ### Surfaces
 
 **LSP**:

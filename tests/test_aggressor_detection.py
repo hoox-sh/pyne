@@ -112,15 +112,23 @@ def test_host_higher_timeframe_ignores_value() -> None:
     assert out["series"]["side"] == [None] * 3
 
 
-def test_compile_constants_lowered_and_side_is_na() -> None:
-    """Compile lowers ``aggressor.buy``/``.sell`` to 1/2; ``aggressor_side`` is na.
+def test_compile_constants_lowered_and_side_transports_host_column() -> None:
+    """Compile lowers ``aggressor.buy``/``.sell`` to 1/2 and reads the host column.
 
-    Compile has no per-bar tick column (same architectural limit as ``bid`` /
-    ``ask``), so ``aggressor_side`` stays na there while the integer constants
-    are lowered to literals by the compiler.
+    ``aggressor_side`` is a generic host column: on 1T the per-bar value is
+    transported into the compiled script as ``aggressor_side[__bar_idx]``.
     """
     bars = _bars(3, aggressor_side=1)
     out = Runtime(symbol="TEST", timeframe="1T").run(_SRC, bars, mode="compile")
+    assert "error" not in out, out.get("error")
+    assert out["series"]["buy"] == [1] * 3
+    assert out["series"]["sell"] == [2] * 3
+    assert out["series"]["side"] == [1] * 3
+
+
+def test_compile_side_is_na_without_host_column() -> None:
+    """Compile leaves ``aggressor_side`` na when the host supplies no column."""
+    out = Runtime(symbol="TEST", timeframe="1T").run(_SRC, _bars(3), mode="compile")
     assert "error" not in out, out.get("error")
     assert out["series"]["buy"] == [1] * 3
     assert out["series"]["sell"] == [2] * 3

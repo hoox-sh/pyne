@@ -77,6 +77,13 @@ from pynescript.ast.visitor import NodeVisitor
 from pynescript.compiler.helpers import _fold_int_attr
 from pynescript.compiler.helpers import _is_chart_point_namespace
 from pynescript.compiler.helpers import _iter_child_values
+from pynescript.host_columns import HOST_COLUMN_NAMES
+from pynescript.host_columns import host_column_array_name
+
+
+# Generated array names for host-supplied per-bar columns. Treated like chart
+# OHLCV inputs: never allocated as locals, always function parameters.
+_HOST_COLUMN_ARRS = frozenset(host_column_array_name(name) for name in HOST_COLUMN_NAMES)
 
 
 _NS = frozenset(
@@ -585,6 +592,11 @@ class CompilerVisitor(NodeVisitor):
     def __init__(self, *, force_object_mode: bool = False, libraries: list[dict] | None = None):
         super().__init__()
         self.arrays: set[str] = set()
+        # Host-supplied per-bar columns read by the script (``aggressor_side``,
+        # ``bid``, ``ask``). They become extra execute_script_compiled params,
+        # not allocated locals. Sorted at emit time for a stable signature.
+        self.host_columns: set[str] = set()
+        self.host_column_names: tuple[str, ...] = ()
         # Temp series for history on a call/expression (``ta.lowest(x, n)[k]``).
         self._hist_expr_n = 0
         self.plots: list[dict] = []
@@ -1338,11 +1350,15 @@ class CompilerVisitor(NodeVisitor):
             "close_arr",
             "vol_arr",
             "time_arr",
+            *_HOST_COLUMN_ARRS,
         }
         blob = "\n".join(body_lines) + "\n" + "\n".join(self.functions)
         for m in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*_arr)\b", blob):
             if m not in _chart and not m.startswith("__st_"):
                 self.arrays.add(m)
+
+        # Freeze the host-column list before emitting either backend's signature.
+        self.host_column_names = tuple(sorted(self.host_columns))
 
         # String/color/UDT/map series must never enter njit (non-precise pyobject).
         # Pure numeric loop counters live in scalar_vars only while the for-body
@@ -1374,6 +1390,14 @@ class CompilerVisitor(NodeVisitor):
             return self._emit_object_mode(body_lines)
         return self._emit_numeric_mode(body_lines)
 
+    def _host_signature_tail(self) -> str:
+        """Comma-prefixed host-column params for ``execute_script_compiled``.
+
+        Inserted after ``time_arr`` and before realtime kwargs so positional
+        host arrays line up across numeric and object backends.
+        """
+        return "".join(f", {host_column_array_name(name)}" for name in self.host_column_names)
+
     def _emit_numeric_mode(self, body_lines: list[str]) -> str:
         """Emit njit bar-loop module; plots returned as a tuple for host packing.
 
@@ -1394,7 +1418,9 @@ class CompilerVisitor(NodeVisitor):
             [
                 # cache=False: function is exec'd from <string> (no disk locator)
                 "@numba.njit(cache=False)",
-                "def execute_script_compiled(open_arr, high_arr, low_arr, close_arr, vol_arr, time_arr):",
+                "def execute_script_compiled("
+                "open_arr, high_arr, low_arr, close_arr, vol_arr, time_arr"
+                f"{self._host_signature_tail()}):",
                 "    n_bars = len(close_arr)",
             ]
         )
@@ -1489,7 +1515,10 @@ class CompilerVisitor(NodeVisitor):
 
         lines.extend(
             [
-                "def execute_script_compiled(open_arr, high_arr, low_arr, close_arr, vol_arr, time_arr, rt_first=None, rt_ticks=1, data_feed=None, feed_symbol='', data_provider=None):",
+                "def execute_script_compiled("
+                "open_arr, high_arr, low_arr, close_arr, vol_arr, time_arr"
+                f"{self._host_signature_tail()}"
+                ", rt_first=None, rt_ticks=1, data_feed=None, feed_symbol='', data_provider=None):",
                 "    n_bars = len(close_arr)",
                 "    open_arr = np.asarray(open_arr, dtype=np.float64)",
                 "    high_arr = np.asarray(high_arr, dtype=np.float64)",
@@ -1563,6 +1592,7 @@ class CompilerVisitor(NodeVisitor):
                 "vol_arr",
                 "time_arr",
                 "time_close_arr",
+                *_HOST_COLUMN_ARRS,
             ):
                 continue
             # object series use object dtype
@@ -4593,6 +4623,15 @@ class CompilerVisitor(NodeVisitor):
             return repr("SYMBOL")
         _arr_name = f"{node.id}_arr"
         if _arr_name in self.arrays:
+            return f"{_arr_name}[__bar_idx]"
+        # Host-supplied per-bar columns: the host passes a float64 array named
+        # ``<name>_arr`` and the script reads ``name[__bar_idx]``. Recording the
+        # name here is what adds it to the generated execute signature. This
+        # must sit after user-defined arrays/scalars (so a script that shadows
+        # the name keeps its own series) but before the in-UDF free-scalar
+        # fallthrough (so UDFs see a series array, not a bare scalar).
+        if node.id in HOST_COLUMN_NAMES:
+            self.host_columns.add(node.id)
             return f"{_arr_name}[__bar_idx]"
         # Built-in series / scalars (never allocate bare *_arr unless user-defined)
         if node.id == "tr":
@@ -10786,6 +10825,9 @@ class CompilerVisitor(NodeVisitor):
         # (skip __*_st — those are sized by _alloc_fixed_state, not n_bars)
         for fs in free_series:
             if fs.endswith("_st") and fs.startswith("__"):
+                continue
+            # Host columns are execute_script_compiled params, never locals.
+            if fs in _HOST_COLUMN_ARRS:
                 continue
             self.arrays.add(fs)
 

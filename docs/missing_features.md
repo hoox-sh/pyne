@@ -140,9 +140,10 @@ per-feature table lives in `docs/pine_v6_full_surface_inventory.md`
 evaluator defaults and the host `1T` tick path, with per-bar ingestion gated on
 the `1T` timeframe. Interpret and host behavior are pinned by
 `tests/test_aggressor_detection.py`. Compile lowers the `aggressor.buy` /
-`aggressor.sell` constants to 1 / 2, but `aggressor_side` stays na there because
-compile has no per-bar tick column — the same architectural limit as `bid` /
-`ask`, not a new gap.
+`aggressor.sell` constants to 1 / 2 and transports host-supplied
+`aggressor_side` / `bid` / `ask` through the generic host-column registry
+(`src/pynescript/host_columns.py`); an omitted column is na, so interpret and
+compile agree. Pinned by `tests/test_compiler_host_columns.py`.
 
 **Accepted and ignored — correctness caveat.** `strategy()` reads a fixed key
 set and forwards the rest into `ScriptDeclaration.kwargs`

@@ -127,6 +127,7 @@ from pynescript.ast.helper import parse
 from pynescript.ast.helper import prewarm_parser
 from pynescript.compiler.compiler import CompilerVisitor
 from pynescript.debug import scoped_debug
+from pynescript.host_columns import host_column_names_from_code
 
 
 try:
@@ -197,7 +198,7 @@ _BUILTINS_WARMED = False
 # Bump when generated IR semantics change so source→IR disk index is invalidated
 # (source hash alone is stable across compiler fixes, e.g. fill() series keys).
 # v5: strategy series history + Pine na-aware ==/!=
-_DISK_META_VERSION = 66  # v65: time()/time_close() bucket a coarser timeframe or raise; v66: na/negative history, deferred var, array index, covariance, dayofyear
+_DISK_META_VERSION = 67  # v65: time()/time_close() bucket a coarser timeframe or raise; v66: na/negative history, deferred var, array index, covariance, dayofyear; v67: host columns in execute signature
 _NJIT_CACHE_FALSE = "@numba.njit(cache=False)"
 _NJIT_CACHE_TRUE = "@numba.njit(cache=True)"
 
@@ -821,6 +822,9 @@ class CompiledScript:
     plot_attrs: list[dict[str, Any]] = field(default_factory=list)
     object_mode: bool = False
     nopython_fallback_reason: str | None = None
+    # Host-supplied per-bar columns this script reads, sorted. ``run`` maps each
+    # to a positional array after ``time_arr`` (NaN when the host omits it).
+    host_column_names: tuple[str, ...] = ()
     # Realtime ticks reuse the same source; hash the cache key once per script.
     _object_mode_rt_key_cache: str | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -838,6 +842,7 @@ class CompiledScript:
         data_feed: Any = None,
         feed_symbol: str = "",
         data_provider: Any = None,
+        extra_columns: dict[str, np.ndarray] | None = None,
     ) -> dict[str, Any]:
         """Execute over full series; returns plots (+ optional ``__drawings`` / strategy).
 
@@ -855,6 +860,12 @@ class CompiledScript:
         them. *data_feed* / *feed_symbol* drive last-bar
         ``poll_forming_ohlcv`` on object-mode ticks. *data_provider* (and
         *data_feed* OHLCV) feed object-mode HTF ``request.security`` merge.
+
+        *extra_columns* maps a host-column name (``aggressor_side`` / ``bid`` /
+        ``ask``) to a per-bar float64 series. Only names in
+        :attr:`host_column_names` are consumed; an omitted name becomes all-NaN
+        and an extra key the script never reads is ignored. A supplied series
+        whose length differs from OHLCV raises ``ValueError``.
         """
         o = _as_f64(open_)
         h = _as_f64(high)
@@ -875,6 +886,7 @@ class CompiledScript:
             if len(t) != n:
                 msg = "time array must have the same length as OHLCV"
                 raise ValueError(msg)
+        host_args = self._coerce_host_columns(n, extra_columns)
         if rt_first is not None and not self.object_mode:
             # Numeric emit hardcodes historical barstate flags and has no tick
             # loop. Do not silently ignore an active realtime window: run this
@@ -894,6 +906,7 @@ class CompiledScript:
                 data_feed=data_feed,
                 feed_symbol=feed_symbol,
                 data_provider=data_provider,
+                extra_columns=extra_columns,
             )
         rt_kw: dict[str, Any] = {}
         if self.object_mode:
@@ -906,7 +919,7 @@ class CompiledScript:
                 rt_kw["data_provider"] = data_provider
         # Recover from truncated Numba .nbi/.nbc left after code edits / crashes.
         try:
-            raw = _call_execute_with_recovery(self.execute, o, h, l, c, v, t, **rt_kw)
+            raw = _call_execute_with_recovery(self.execute, o, h, l, c, v, t, host_args=host_args, **rt_kw)
         except Exception as exc:
             # Dummy-OHLCV warm-up can miss nopython typing that only blows up
             # on real bars / object values. Do not leak TypingError to the host.
@@ -920,6 +933,7 @@ class CompiledScript:
                 c,
                 v,
                 t,
+                host_args=host_args,
                 rt_first=rt_first,
                 rt_ticks=rt_ticks,
                 data_feed=data_feed,
@@ -927,6 +941,31 @@ class CompiledScript:
                 data_provider=data_provider,
             )
         return self._pack_result(raw)
+
+    def _coerce_host_columns(
+        self,
+        n: int,
+        extra_columns: dict[str, np.ndarray] | None,
+    ) -> tuple[np.ndarray, ...]:
+        """Positional host-column arrays for ``execute``, one per declared name.
+
+        Missing names become all-NaN; supplied names are coerced to float64 and
+        length-checked. Keys the script never reads are ignored.
+        """
+        if not self.host_column_names:
+            return ()
+        out: list[np.ndarray] = []
+        for name in self.host_column_names:
+            supplied = extra_columns.get(name) if extra_columns else None
+            if supplied is None:
+                out.append(np.full(n, np.nan, dtype=np.float64))
+                continue
+            arr = np.asarray(supplied, dtype=np.float64)
+            if arr.shape[0] != n:
+                msg = f"extra column {name!r} has length {arr.shape[0]}, expected {n}"
+                raise ValueError(msg)
+            out.append(arr)
+        return tuple(out)
 
     def _object_mode_for_realtime(self) -> CompiledScript:
         """Re-emit this source as object mode for one realtime run.
@@ -973,6 +1012,7 @@ class CompiledScript:
         v: np.ndarray,
         t: np.ndarray,
         *,
+        host_args: tuple[np.ndarray, ...] = (),
         rt_first: int | None = None,
         rt_ticks: int = 1,
         data_feed: Any = None,
@@ -1009,13 +1049,14 @@ class CompiledScript:
         self.plot_titles = list(recovered.plot_titles)
         self.plot_kinds = list(recovered.plot_kinds)
         self.plot_attrs = [dict(a) for a in recovered.plot_attrs]
+        self.host_column_names = tuple(recovered.host_column_names)
         rec_kw: dict[str, Any] = {"rt_first": rt_first, "rt_ticks": rt_ticks}
         if data_feed is not None:
             rec_kw["data_feed"] = data_feed
             rec_kw["feed_symbol"] = feed_symbol or ""
         if data_provider is not None:
             rec_kw["data_provider"] = data_provider
-        return _call_execute_with_recovery(self.execute, o, h, l, c, v, t, **rec_kw)
+        return _call_execute_with_recovery(self.execute, o, h, l, c, v, t, host_args=host_args, **rec_kw)
 
     def _pack_result(self, raw: Any) -> dict[str, Any]:
         """Map execute() output to the public plot-title dict.
@@ -1065,22 +1106,29 @@ def _call_execute_with_recovery(
     c: np.ndarray,
     v: np.ndarray,
     t: np.ndarray,
+    *,
+    host_args: tuple[np.ndarray, ...] = (),
     **kwargs: Any,
 ) -> Any:
     """Call ``execute_script_compiled`` with Numba cache + legacy arity recovery.
 
     Current IR is ``(open, high, low, close, volume, time)`` plus optional
-    object-mode ``rt_first`` / ``rt_ticks`` / ``data_feed`` / ``feed_symbol``
-    / ``data_provider`` kwargs. Disk modules from older engines may still be
+    host-column arrays (positional, after ``time``) and object-mode
+    ``rt_first`` / ``rt_ticks`` / ``data_feed`` / ``feed_symbol`` /
+    ``data_provider`` kwargs. Disk modules from older engines may still be
     6-arg (no realtime kwargs) or 5-arg (no ``time_arr``).
     On that TypeError, retry without kwargs then without *t* so stale disk IR
-    still runs instead of hard-failing the host.
+    still runs instead of hard-failing the host. A host-column call never
+    falls back to dropping its arrays: an arity mismatch there is a real error.
     """
     try:
         if kwargs:
-            return _call_with_numba_cache_recovery(execute, o, h, l, c, v, t, **kwargs)
-        return _call_with_numba_cache_recovery(execute, o, h, l, c, v, t)
+            return _call_with_numba_cache_recovery(execute, o, h, l, c, v, t, *host_args, **kwargs)
+        return _call_with_numba_cache_recovery(execute, o, h, l, c, v, t, *host_args)
     except TypeError as exc:
+        if host_args:
+            # Do not silently drop host columns to satisfy stale IR.
+            raise
         if kwargs:
             try:
                 return _call_execute_with_recovery(execute, o, h, l, c, v, t)
@@ -1635,6 +1683,7 @@ def _try_load_disk_compiled(source: str, source_key: str) -> CompiledScript | No
             plot_attrs=[dict(a or {}) for a in (meta.get("attrs") or [])],
             object_mode=object_mode,
             nopython_fallback_reason=reason,
+            host_column_names=host_column_names_from_code(gen),
         )
     except CompileError:
         raise
@@ -1749,6 +1798,7 @@ def _exec_generated(
         plot_attrs=[dict(a or {}) for a in (plot_attrs or [])],
         object_mode=object_mode,
         nopython_fallback_reason=nopython_fallback_reason,
+        host_column_names=host_column_names_from_code(code),
     )
 
 
@@ -1821,6 +1871,7 @@ def _share_compiled(
         plot_attrs=[dict(a) for a in base.plot_attrs],
         object_mode=base.object_mode,
         nopython_fallback_reason=base.nopython_fallback_reason,
+        host_column_names=tuple(base.host_column_names),
     )
 
 

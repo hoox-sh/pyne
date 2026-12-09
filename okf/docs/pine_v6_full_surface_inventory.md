@@ -7,7 +7,7 @@ tags: [doc, docs, pine-v6-full-surface-inventory]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-12-09T12:10:45Z
+  at: 2026-12-09T13:50:50Z
 sources:
   - id: tree
     resource: "docs/pine_v6_full_surface_inventory.md"
@@ -65,4 +65,5 @@ Repo path `docs/pine_v6_full_surface_inventory.md`.
 
 # Mentions
 
+- [src/pynescript](/code/src/pynescript.md)
 - [tests](/code/tests.md)
