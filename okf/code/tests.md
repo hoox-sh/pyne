@@ -7,7 +7,7 @@ tags: [code, tests]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-24T14:34:57Z
+  at: 2026-12-09T12:19:38Z
 sources:
   - id: tree
     resource: "tests"
@@ -20,6 +20,7 @@ okf_lock: generated
 
 - `__init__.py`
 - `conftest.py` — pytest_addoption, pytest_generate_tests
+- `test_aggressor_detection.py` — test_aggressor_constants_values, test_aggressor_side_default_na, test_compile_constants_lowered_and_side_is_na, test_host_1t_absent_is_na, test_host_1t_exposes_bar_aggressor_side, test_host_higher_timeframe_ignores_value, test_parse_unparse_round_trip
 - `test_alert_forwarder.py` — test_build_payload, test_filter_last_bar, test_forward_batch, test_forward_exception_does_not_leak_message, test_forward_per_alert_exception_does_not_leak_message, test_http_post_json_dns_rebind_is_blocked, test_http_post_json_does_not_follow_redirect, test_http_post_json_pins_connect_to_resolved_ip, test_http_post_json_rejects_blocked_url, test_maybe_forward_last_bar_only, test_normalize_webhook_url, test_normalize_webhook_url_allow_private_env
 - `test_alerts.py` — TestAlerts
 - `test_alerts_unit_coverage.py` — TestAlertEventToDict, TestExportAlertsFromEvaluator, TestNormalizeAlertFreq, TestOncePerBarCloseEvaluator, TestRuntimeAlertExport

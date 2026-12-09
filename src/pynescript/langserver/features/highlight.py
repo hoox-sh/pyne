@@ -63,6 +63,7 @@ BUILTIN_NAMESPACES: frozenset[str] = frozenset(
         "map",
         "barstate",
         "syminfo",
+        "aggressor",
         "timeframe",
         "ticker",
         "color",

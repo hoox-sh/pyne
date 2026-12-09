@@ -127,6 +127,7 @@ _BARE_SERIES_BUILTINS = frozenset(
         "timenow",
         "bid",
         "ask",
+        "aggressor_side",
         "year",
         "month",
         "dayofmonth",

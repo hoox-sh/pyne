@@ -80,6 +80,7 @@ _BUILTIN_NS = frozenset(
         "chart",
         "runtime",
         "syminfo",
+        "aggressor",
         "barstate",
         "session",
         "time",

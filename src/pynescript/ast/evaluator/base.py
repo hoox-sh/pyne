@@ -49,6 +49,11 @@ _MATH_CONSTANTS = {
     # v6 (Feb 2025): bid/ask on 1T. Omitted quotes are na — never invent mocks.
     "bid": None,
     "ask": None,
+    # v6 (Nov 2026): aggressor detection on 1T. Unknown/absent aggressor is na.
+    # aggressor.buy == 1, aggressor.sell == 2 (constants, not dispatch builtins).
+    "aggressor_side": None,
+    "aggressor.buy": 1,
+    "aggressor.sell": 2,
     # Additional v6 syminfo / timeframe constants (simple defaults)
     "syminfo.isin": "",
     "syminfo.current_contract": None,

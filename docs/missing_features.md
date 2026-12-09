@@ -131,9 +131,18 @@ The following are intentionally out of scope:
 
 ### Pine release-notes gaps (2025–2026)
 
-Audited against the TradingView Pine release notes for 2025-01 → 2026-10. The
+Audited against the TradingView Pine release notes for 2025-01 → 2026-11. The
 per-feature table lives in `docs/pine_v6_full_surface_inventory.md`
 (§ *Release-notes coverage audit*).
+
+**November 2026 — aggressor detection (implemented).** `aggressor_side`
+(1 = `aggressor.buy`, 2 = `aggressor.sell`, na otherwise) is wired through the
+evaluator defaults and the host `1T` tick path, with per-bar ingestion gated on
+the `1T` timeframe. Interpret and host behavior are pinned by
+`tests/test_aggressor_detection.py`. Compile lowers the `aggressor.buy` /
+`aggressor.sell` constants to 1 / 2, but `aggressor_side` stays na there because
+compile has no per-bar tick column — the same architectural limit as `bid` /
+`ask`, not a new gap.
 
 **Accepted and ignored — correctness caveat.** `strategy()` reads a fixed key
 set and forwards the rest into `ScriptDeclaration.kwargs`

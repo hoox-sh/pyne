@@ -230,7 +230,7 @@ Some absences are intentional product boundaries rather than incomplete ports: t
 | chart rendering                    | ⬜ n/a         | Out of scope                                                                                             |
 | Compile mode strategy orders       | ✅ implemented | Object-mode `CompileStrategyBroker`; events via Runtime `mode="compile"`                                 |
 
-## Release-notes coverage audit (2025-01 → 2026-10)
+## Release-notes coverage audit (2025-01 → 2026-11)
 
 > **Hand-maintained — not regenerated.** This section is written by hand from the
 > TradingView Pine release notes. It is not emitted by the inventory script, and
@@ -239,7 +239,7 @@ Some absences are intentional product boundaries rather than incomplete ports: t
 > audit changes.
 
 Source: [Pine Script release notes](https://www.tradingview.com/pine-script-docs/release-notes/).
-Audit date: 2026-11-17. "Released" is the TradingView announcement month.
+Audit date: 2026-12-09. "Released" is the TradingView announcement month.
 Evidence paths are relative to `src/pynescript/` unless stated otherwise.
 
 Statuses reuse the vocabulary above (`✅ implemented`, `🔄 partial`,
@@ -250,6 +250,7 @@ source path but no regression test pinning it.
 
 | Feature | Released | Status | Evidence |
 | --- | --- | --- | --- |
+| Aggressor detection: `aggressor_side`, `aggressor.buy`, `aggressor.sell` | Nov 2026 | ✅ implemented | Defaults/constants `ast/evaluator/base.py:54-56` (`aggressor_side` na, `aggressor.buy` 1, `aggressor.sell` 2); bare-series parity `ast/evaluator/names.py:130`; host field `runtime/host.py:3508-3509`, `update_aggressor_side` `:3557-3564`, per-bar `1T` gate + context exposure `:4202-4212`; compile constant lowering `compiler/compiler.py:4831-4836`; pinned by `tests/test_aggressor_detection.py`. Compile lowers `aggressor.buy`/`.sell` to 1/2 but `aggressor_side` is na there — no per-bar tick column, the same architectural limit as `bid`/`ask` (not a new gap) |
 | `once` conditional structure | Aug 2026 | ✅ implemented | `ast/grammar/antlr4/resource/PinescriptLexer.g4:54` (`ONCE`); `PinescriptParser.g4:170` (`once_structure: ONCE expression? local_block`) |
 | `array.binary_search*` with `sort_field` on UDT arrays | Aug 2026 | ✅ implemented | `ast/evaluator/builtins/arrays.py:1018` `_resolve_search_field`; `arrays.py:1065` `_binary_search_by_field` |
 | `array.sort` / `array.sort_indices` / `matrix.sort` with `sort_field` | Apr 2026 | ✅ implemented | `arrays.py:862` `_parse_sort_args`; `ast/evaluator/builtins/matrix_evaluator.py:710,723`; `compiler/numba_builtins.py:2761,2816,2943` |

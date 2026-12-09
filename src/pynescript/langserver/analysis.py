@@ -94,6 +94,7 @@ BUILTIN_NAMESPACES: frozenset[str] = frozenset(
         "ticker",
         "time",
         "timeframe",
+        "aggressor",
     }
 )
 
@@ -113,6 +114,7 @@ BUILTIN_VAR_TYPES: dict[str, str] = {
     "time_close": "series int",
     "bar_index": "series int",
     "last_bar_index": "series int",
+    "aggressor_side": "series int",
     "na": "na",
 }
 

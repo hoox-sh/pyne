@@ -96,6 +96,10 @@ _BUILTIN_VAR_DOCS: dict[str, tuple[str, str]] = {
     "time_close": ("series int", "UNIX timestamp (milliseconds) of the current bar's close."),
     "bar_index": ("series int", "Zero-based index of the current bar."),
     "last_bar_index": ("series int", "Index of the last bar in the dataset."),
+    "aggressor_side": (
+        "series int",
+        "Aggressor side on 1T: 1 buyer, 2 seller, na otherwise.",
+    ),
     "na": ("na", "Pine's missing-value literal."),
     "timenow": ("series int", "Current time as a UNIX timestamp in milliseconds."),
     "year": ("series int", "Year of the current bar's open time, in the exchange time zone."),
@@ -266,6 +270,7 @@ _NAMESPACE_DOCS: dict[str, str] = {
     "log": "Script log helpers (`log.info`, `log.warning`, `log.error`).",
     "alert": "Alert helpers (`alert()`, `alertcondition`, frequency constants).",
     "syminfo": "Symbol metadata (`syminfo.ticker`, `syminfo.tickerid`, …).",
+    "aggressor": "Aggressor detection (`aggressor.buy`, `aggressor.sell`).",
     "barstate": "Bar-state flags (`barstate.islast`, `barstate.ishistory`, …).",
     "session": "Session helpers (`session.ismarket`, `session.regular`, …).",
 }

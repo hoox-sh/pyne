@@ -3505,6 +3505,9 @@ class Runtime:
         self._bid: float | None = None
         self._ask: float | None = None
 
+        # November 2026: aggressor side (1=buy, 2=sell) only meaningful on 1T.
+        self._aggressor_side: int | None = None
+
         # November 2024: main ticker reference
         self._main_tickerid: str = symbol
 
@@ -3550,6 +3553,15 @@ class Runtime:
         """
         self._bid = bid
         self._ask = ask
+
+    def update_aggressor_side(self, side: int | None) -> None:
+        """Update the current aggressor side (November 2026 feature).
+
+        Only ``1`` (``aggressor.buy``) and ``2`` (``aggressor.sell``) are
+        meaningful; anything else is treated as unknown (``na``) so hosts
+        never invent a value.
+        """
+        self._aggressor_side = side if side in (1, 2) else None
 
     def create_session(
         self,
@@ -4187,6 +4199,17 @@ class Runtime:
             # Per-bar counters / time (series update — do not replace PineSeries refs)
             bar_time = col_time[bar_index]
             context["bar_index"] = bar_index
+            # November 2026: aggressor_side is only meaningful on the 1T tick
+            # timeframe. Ingest a per-bar dict value there; every other
+            # timeframe and any absent/unknown value stays na (never invent).
+            _aggr = None
+            if str(getattr(tf, "period", "")).strip().upper() == "1T":
+                _bar = ohlcv_data[bar_index]
+                if isinstance(_bar, dict):
+                    _raw = _bar.get("aggressor_side")
+                    _aggr = _raw if _raw in (1, 2) else None
+            self._aggressor_side = _aggr
+            context["aggressor_side"] = _aggr
             time_series.current = bar_time
             time_al(bar_time)
             if need_time_close:

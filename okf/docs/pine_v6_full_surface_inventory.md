@@ -7,7 +7,7 @@ tags: [doc, docs, pine-v6-full-surface-inventory]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-17T20:02:51Z
+  at: 2026-12-09T12:10:45Z
 sources:
   - id: tree
     resource: "docs/pine_v6_full_surface_inventory.md"
@@ -30,7 +30,7 @@ Repo path `docs/pine_v6_full_surface_inventory.md`.
 - Architecture graph
 - Language & syntax surface
 - Known gaps & platform limits
-- Release-notes coverage audit (2025-01 → 2026-10)
+- Release-notes coverage audit (2025-01 → 2026-11)
   - Implemented or partially implemented
   - Not implemented
   - Unverified — evidence exists, no regression test pins it

@@ -4828,6 +4828,12 @@ class CompilerVisitor(NodeVisitor):
                 return "np.isnan"
             # leave method attrs for Call (math.abs → math_abs)
             return f"math_{node.attr}"
+        # aggressor.buy / aggressor.sell — Nov 2026 int constants (1/2).
+        if isinstance(node.value, ast.Name) and node.value.id == "aggressor":
+            if node.attr == "buy":
+                return "1"
+            if node.attr == "sell":
+                return "2"
         # barmerge.lookahead_on / gaps_off — bool constants for request.security
         if isinstance(node.value, ast.Name) and node.value.id == "barmerge":
             if node.attr in ("lookahead_on", "gaps_on"):
