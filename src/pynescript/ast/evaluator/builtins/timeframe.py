@@ -429,6 +429,17 @@ def _bucket_width_units(ts: int, bucket_ms: float) -> int:
     return int(width)
 
 
+def _coerce_bars_back(value: object) -> int | None:
+    """Integer bars-back count, or None when absent / na / non-numeric."""
+    raw = _coerce_scalar(value)
+    if raw is None or type(raw).__name__ == "_NaValue" or _is_nan_number(raw):
+        return None
+    try:
+        return int(float(raw))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def _eval_time_call(
     *,
     func: str,
@@ -437,7 +448,7 @@ def _eval_time_call(
     timeframe_supplied: bool,
     session: object = None,
     timezone: object = None,
-    bars_back: object = None,
+    timeframe_bars_back: object = None,
     close: bool = False,
     chart_close: object = None,
     chart_period: str | None = None,
@@ -450,8 +461,13 @@ def _eval_time_call(
     UTC fixed-width bucket start (``timeframe_bucket_ms``), or that start
     plus the bucket width for ``time_close``. A finer or unknown timeframe
     raises :class:`RuntimeError` instead of returning the chart open.
-    Session, timezone, and ``timeframe_bars_back`` are not applied: after
-    the bucket is chosen they do not change it and do not abort the run.
+
+    ``timeframe_bars_back`` shifts the resolved stamp by that many bars of the
+    selected timeframe: positive = past, negative = expected forward. The
+    chart-bar ``bars_back`` argument is applied by the host before this call,
+    so the two compose in the documented order (``bars_back`` first, then
+    ``timeframe_bars_back``). Session and timezone are accepted but do not
+    change the bucket and do not abort the run.
     """
     if extra:
         _time_feed_error(func, str(extra))
@@ -459,19 +475,28 @@ def _eval_time_call(
         _time_feed_error(func, "timeframe 'na'")
     tf = _timeframe_text(timeframe) if timeframe_supplied else None
     chart = "" if chart_period is None else str(chart_period).strip()
+    chart_tf = chart or "D"
     open_i = _as_epoch_int(bar_open, func)
-    if tf is None or timeframes_equivalent(tf, chart or "D"):
-        if close:
-            return _as_epoch_int(bar_open if chart_close is None else chart_close, func)
-        return open_i
+    back = _coerce_bars_back(timeframe_bars_back)
+
+    def shift(width_ms: float | None, base: int) -> int:
+        if back is None or not width_ms:
+            return base
+        return base - back * _bucket_width_units(base, width_ms)
+
+    if tf is None or timeframes_equivalent(tf, chart_tf):
+        base = _as_epoch_int(bar_open if chart_close is None else chart_close, func) if close else open_i
+        return shift(timeframe_bucket_ms(chart_tf), base)
     bucket = timeframe_bucket_ms(tf)
-    chart_bucket = timeframe_bucket_ms(chart) if chart else timeframe_bucket_ms("D")
+    chart_bucket = timeframe_bucket_ms(chart_tf)
     if bucket is None or (chart_bucket is not None and bucket < chart_bucket):
         _time_feed_error(func, f"timeframe {tf!r}")
     width = _bucket_width_units(open_i, bucket)
     if width <= 0:
         _time_feed_error(func, f"timeframe {tf!r}")
     start = (open_i // width) * width
+    if back is not None:
+        start -= back * width
     if close:
         return start + width
     return start

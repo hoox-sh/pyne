@@ -579,6 +579,47 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
         except (ValueError, OSError, OverflowError, TypeError):
             return None
 
+    def _series_time_sample(self, key: str, offset: int) -> int | None:
+        """Newest-first ``time`` / ``time_close`` history sample, or None."""
+        ctx = getattr(self, "context", {}) or {}
+        series = ctx.get(key)
+        hist = getattr(series, "history", None)
+        if hist is None:
+            return None
+        try:
+            size = len(hist)
+            if size == 0:
+                return None
+            # Clamp like compile ``pine_time_shift``: past the oldest sample
+            # returns the oldest; a negative (forward) shift returns the newest.
+            if offset < 0:
+                offset = 0
+            elif offset >= size:
+                offset = size - 1
+            value = hist[offset]
+        except TypeError:
+            return None
+        if value is None:
+            return None
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return None
+
+    def _shift_chart_bar(self, bars_back: int, *, close: bool) -> tuple[int, int | None] | None:
+        """Chart open (and close) at *bars_back* bars ago.
+
+        Positive offsets index the ``time`` / ``time_close`` series history;
+        negative offsets clamp to the current bar (the future is not available
+        on the chart series). Returns ``None`` when no history is available.
+        """
+        offset = max(0, int(bars_back))
+        open_at = self._series_time_sample("time", offset)
+        if open_at is None:
+            return None
+        close_at = self._series_time_sample("time_close", offset) if close else None
+        return open_at, close_at
+
     def _eval_time_builtin(
         self,
         func: str,
@@ -587,8 +628,14 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
         *,
         close: bool,
     ) -> int:
-        """Shared ``time`` / ``time_close`` body. Chart stamps stay unscaled."""
+        """Shared ``time`` / ``time_close`` body. Chart stamps stay unscaled.
+
+        ``bars_back`` shifts the chart bar first; ``timeframe_bars_back`` then
+        shifts by that many bars of the selected timeframe (positive = past,
+        negative = expected forward).
+        """
         from .timeframe import _chart_period
+        from .timeframe import _coerce_bars_back
         from .timeframe import _eval_time_call
 
         kw = kwargs or {}
@@ -598,15 +645,9 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
         tf = args[0] if args else kw.get("timeframe")
         session = args[1] if len(args) > 1 else kw.get("session")
         tz = args[2] if len(args) > 2 else kw.get("timezone")
-        if len(args) > 3:
-            bars = args[3]
-        elif "timeframe_bars_back" in kw:
-            bars = kw["timeframe_bars_back"]
-        elif "bars_back" in kw:
-            bars = kw["bars_back"]
-        else:
-            bars = None
-        if len(args) > 4:
+        bars_back = args[3] if len(args) > 3 else kw.get("bars_back")
+        tf_bars_back = args[4] if len(args) > 4 else kw.get("timeframe_bars_back")
+        if len(args) > 5:
             extra: str | None = "extra arguments"
         elif unknown:
             extra = unknown[0]
@@ -618,6 +659,13 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
             chart_close = self._coerce_ctx_number("time_close", 0)
         else:
             chart_close = bar_open
+        n = _coerce_bars_back(bars_back)
+        if n is not None:
+            shifted = self._shift_chart_bar(n, close=close)
+            if shifted is not None:
+                bar_open = shifted[0]
+                if close and shifted[1] is not None:
+                    chart_close = shifted[1]
         return _eval_time_call(
             func=func,
             bar_open=bar_open,
@@ -625,7 +673,7 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
             timeframe_supplied=supplied,
             session=session,
             timezone=tz,
-            bars_back=bars,
+            timeframe_bars_back=tf_bars_back,
             close=close,
             chart_close=chart_close,
             chart_period=_chart_period(self),
@@ -638,8 +686,10 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
         No args, an empty timeframe, or the chart timeframe return the chart
         bar open in the host timestamp unit. A coarser timeframe returns the
         UTC fixed-width bucket start. A finer or unknown timeframe raises
-        RuntimeError. Session, timezone, and timeframe_bars_back are not
-        applied: they do not change the bucket and do not abort the run.
+        RuntimeError. ``bars_back`` shifts the chart bar first;
+        ``timeframe_bars_back`` then shifts by that many bars of the selected
+        timeframe (positive = past, negative = expected forward). Session and
+        timezone are accepted but do not change the bucket.
         """
         return self._eval_time_builtin("time", args, kwargs, close=False)
 
@@ -700,9 +750,10 @@ class UtilityFunctionsMixin(BuiltinDispatchMixin):
         No args, an empty timeframe, or the chart timeframe return the host
         ``time_close`` (next bar open; last bar open plus one day). A coarser
         timeframe returns the bucket start plus its width. A finer or unknown
-        timeframe raises RuntimeError. Session, timezone, and
-        timeframe_bars_back are not applied: they do not change the bucket
-        and do not abort the run.
+        timeframe raises RuntimeError. ``bars_back`` shifts the chart bar
+        first; ``timeframe_bars_back`` then shifts by that many bars of the
+        selected timeframe (positive = past, negative = expected forward).
+        Session and timezone are accepted but do not change the bucket.
         """
         return self._eval_time_builtin("time_close", args, kwargs, close=True)
 

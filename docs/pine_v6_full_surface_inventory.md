@@ -266,6 +266,7 @@ source path but no regression test pinning it.
 | `bid` / `ask` | Feb 2025 | ✅ implemented | `runtime/host.py:3307-3308` fields; `:3353-3354` `update_bid_ask` |
 | `strategy.exit()` parameter-pair evaluation | Dec 2024 | ✅ implemented | `ast/evaluator/builtins/strategy.py:1549-1576` (`profit`/`loss` tick legs, `limit`/`stop` prices, shared OCA cancel pair); inventory row `strategy.exit` |
 | Dynamic `for`-loop boundary re-evaluation | Apr 2025 | ✅ implemented | `ast/evaluator/statements.py:1498-1527` re-visits `node.end` each iteration; pinned by `tests/test_compile_expr_parity.py::test_dynamic_for_limit_still_one_iteration` (passes on interpret and compile) |
+| `timeframe_bars_back` on `time()` / `time_close()` | Oct 2025 | ✅ implemented | Shared resolver `ast/evaluator/builtins/timeframe.py:432-492` (`_eval_time_call`; positive = past bar on the selected timeframe, negative = expected forward); interpret `ast/evaluator/builtins/utility.py:582-664`; compile `compiler/compiler.py:9502-9565` + `compiler/numba_builtins.py:2388-2420` (`pine_time_shift`). Chart-bar `bars_back` applies first, then `timeframe_bars_back`. Pinned by `tests/test_timeframe_bars_back.py` (interpret vs compile). |
 | String maximum length 40,960 (up from 4,096) | Aug 2025 | accepted past 4,096 | No 4,096 check in the evaluator or linter. `tests/test_string_max_length.py` pins that a 4,097-character literal and `str.repeat` result evaluate. The 40,960 ceiling is not modeled: a 40,961-character literal is accepted, and no cap was added |
 | Scope-count limit removal | Feb 2025 | accepted past 550 | No scope counter in the interpreter, compiler, or parser. `tests/test_scope_count_limit.py` parses and runs 551 successive `if` bodies, each with its own local, on interpret and compile. No cap was added |
 
@@ -274,7 +275,6 @@ source path but no regression test pinning it.
 | Feature | Released | Status | Evidence |
 | --- | --- | --- | --- |
 | `calc_on_every_history_tick` | Jul 2026 | ❌ missing | No occurrence in `src/`. The other execution-model switches — `calc_on_every_tick`, `calc_on_order_fills`, `process_orders_on_close`, `use_bar_magnifier` — are also absent. `strategy()` reads a fixed key set via `kw.get(...)` and keeps the rest in `ScriptDeclaration.kwargs` (`ast/evaluator/builtins/declarations.py:129-148`), so all five are **accepted and silently ignored** |
-| `timeframe_bars_back` on `time()` / `time_close()` | Oct 2025 | ❌ missing | No occurrence in `src/`. `time()` ignores its arguments (`ast/evaluator/builtins/utility.py:581-590`); `time(timeframe.period, timeframe_bars_back=10)` parses and runs without error |
 
 ### Unverified — evidence exists, no regression test pins it
 

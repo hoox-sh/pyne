@@ -2385,13 +2385,35 @@ def timeframe_change_at(time_arr, i, timeframe_str, tz=None):
     return timeframe_period_changed(curr, prev, timeframe_str, bar_index=idx, tz=zone)
 
 
+def pine_time_shift(arr, idx, bars_back):
+    """Chart ``bars_back`` shift with clamping (positive = past).
+
+    Offsets past the oldest sample clamp to the oldest; a negative (forward)
+    chart shift clamps to the current bar because the chart series has no
+    future samples. ``na`` / non-finite counts are ignored (current bar),
+    matching interpret.
+    """
+    try:
+        n = int(bars_back)
+    except (TypeError, ValueError, OverflowError):
+        n = 0
+    # A forward chart-bar shift has no future samples; match interpret's
+    # clamp to the current bar rather than reading ahead.
+    n = max(n, 0)
+    j = int(idx) - n
+    j = max(j, 0)
+    last = len(arr) - 1
+    j = min(j, last)
+    return arr[j]
+
+
 def pine_time_call(
     bar_open,
     timeframe,
     tf_supplied,
     session,
     timezone,
-    bars_back,
+    timeframe_bars_back,
     close,
     chart_close,
     extra=None,
@@ -2409,7 +2431,7 @@ def pine_time_call(
         timeframe_supplied=bool(tf_supplied),
         session=session,
         timezone=timezone,
-        bars_back=bars_back,
+        timeframe_bars_back=timeframe_bars_back,
         close=bool(close),
         chart_close=chart_close,
         chart_period=str(chart_timeframe("period")),

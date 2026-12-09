@@ -1,6 +1,6 @@
 # Known divergences from reference Pine semantics
 
-**Date:** 2026-11-19 (refresh)
+**Date:** 2026-12-09 (refresh)
 **Status:** intentional or residual gaps; track until closed or product-scoped
 
 This page documents **semantic differences** between pynescript and **reference Pine Script** language behavior (as described in the public Pine language docs) that affect numerical or strategy results. It is not a full feature matrix (see `docs/missing_features.md` and `COMPATIBILITY.md`).
@@ -44,6 +44,7 @@ when moving it between tables.
 | F-15 | Strategy risk      | Intraday parity: `max_intraday_loss(value, type)` honors percent-of-initial-capital vs cash on both brokers; interpret enforces intraday loss + day-scoped fill cap; order-level fill counting on both hosts                                                                              | 0.6.0 ([details](#sec-risk-compile))           |
 | F-16 | `request.security` | `gaps_on` / `lookahead_on` honored on HTF resample paths (OHLCV + allowlisted `ta.*`): bucket-start na-gaps; `lookahead_on` leaks each HTF bucket's final value from the period start; presence-vs-effect policy tags (`gaps_lookahead_provided` vs `gaps_applied` / `lookahead_applied`) | 0.6.0 ([details](#sec-security))               |
 | F-17 | Strategy orders    | Pre-placed opposite `strategy.order` nets (cover up to the open size, open the remainder); compile no longer applies entry target-position reverse                                                                                                                                        | 2026-11-16 ([details](#sec-order-netting))     |
+| F-18 | Time functions     | `time()` / `time_close()` `timeframe_bars_back` on both hosts (positive = past bar on the selected timeframe, negative = expected forward); chart `bars_back` applies first                                                                                                               | 2026-12-09 ([details](#sec-time-bars-back))    |
 
 ---
 
@@ -195,6 +196,18 @@ Full-list `_ema` / `_ema_state_step` and incremental / Numba paths all use **SMA
 **Dual-host:** interpret and compile-object-mode share `timeframe_period_changed` (interpret reads the zone from context `syminfo`; compile threads `chart_timezone()` into `timeframe_change_at`). Constant calendar TFs compile in object mode — Numba cannot express tz rules — and dynamic TF strings resolve the same helper at run time, so both hosts agree. Unknown zones behave like UTC on both.
 
 **Track:** `tests/test_timeframe_change.py` (DST spring-forward, Monday weeks, leap months, bad-zone fallback, syminfo wiring, weekly dual-host parity). Disk IR cache bumped to v16 (codegen routing changed).
+
+<span id="sec-time-bars-back"></span>
+
+### `time()` / `time_close()` bars-back (fixed 2026-12-09)
+
+**Reference Pine (October 2025):** `timeframe_bars_back` returns the timestamp of the past bar N bars back on the selected timeframe; a negative N returns the expected timestamp N bars forward. When both `bars_back` (chart bars) and `timeframe_bars_back` are given, `bars_back` applies first.
+
+**pynescript (after):** one resolver, `_eval_time_call`, serves interpret and compile. A coarser timeframe buckets the (chart-shifted) open, then shifts by `N × bucket width`; `time_close` returns the shifted bucket end. On the chart timeframe the shift uses the chart bucket width (uniform bars match the literal bar sequence; gapped feeds are an approximation). `bars_back` is a chart-series shift with clamping: past the oldest sample returns the oldest, and a negative chart shift clamps to the current bar (the chart series has no future samples). `na` counts are ignored. Session and timezone remain accepted-but-ignored. Disk IR cache v68.
+
+**Residual:** the HTF shift is fixed-width (UTC bucket grid), so calendar D/W/M frames use the same fixed-ms width as the existing `time()` bucket, not exchange-calendar boundaries. Chart-timeframe shifts on irregular/gapped feeds approximate the bar sequence by `N × chart width`. Not tick-level.
+
+**Track:** `tests/test_timeframe_bars_back.py` (dual-host), `tests/test_time_timeframe_bucket.py`.
 
 <span id="sec-augassign"></span>
 

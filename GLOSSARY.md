@@ -60,6 +60,10 @@ _Avoid_: engine, evaluator, backend
 One pass of a script over an OHLCV series.
 _Avoid_: execution, job, backtest
 
+**Bars-back shift**:
+A timestamp offset on `time()` / `time_close()`: chart `bars_back` moves N chart bars first, then `timeframe_bars_back` moves N bars of the selected timeframe (positive = past, negative = expected forward).
+_Avoid_: time offset, lookback
+
 **Delta**:
 The tail-only frame on the live WebSocket that carries only the cells changed since the previous frame; the client splices it onto its cached result.
 _Avoid_: diff, patch, update, incremental

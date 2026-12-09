@@ -7,7 +7,7 @@ tags: [doc, docs, known-divergences]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-19T10:02:04Z
+  at: 2026-12-09T20:23:27Z
 sources:
   - id: tree
     resource: "docs/known_divergences.md"
@@ -36,6 +36,7 @@ Repo path `docs/known_divergences.md`.
 - Evaluator / series
   - var / varip realtime (partial Wave B)
   - timeframe.change (calendar D/W/M, fixed-width otherwise)
+  - time() / timeclose() bars-back (fixed 2026-12-09)
   - AugAssign / tuple unpack series bind (fixed Wave B)
   - Omitted bid/ask
 - Request / multi-timeframe

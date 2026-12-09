@@ -161,9 +161,13 @@ worse than a parse error: the backtest silently differs from the one the author
 asked for. Treat any strategy that depends on them as unsupported until the
 broker reads them.
 
-**Missing surface.** `timeframe_bars_back` on `time()` / `time_close()`
-(October 2025) has no parameter and no handler. `time()` ignores its arguments
-today, so the call is accepted and ignored rather than rejected.
+**`timeframe_bars_back` (implemented 2026-12-09).** `time()` / `time_close()`
+accept `timeframe_bars_back` on both hosts. A positive count returns the
+timestamp of the past bar N bars back on the selected timeframe; a negative
+count returns the expected timestamp N bars forward. The chart-bar `bars_back`
+argument (4th positional or keyword) is applied first, then
+`timeframe_bars_back`; session and timezone remain accepted-but-ignored.
+Pinned by `tests/test_timeframe_bars_back.py` (interpret vs compile).
 
 **Unverified, not missing.** One release-note behavior has a source path but
 no regression test pinning it: square-bracket line wrapping at arbitrary

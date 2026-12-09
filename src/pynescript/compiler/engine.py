@@ -198,7 +198,7 @@ _BUILTINS_WARMED = False
 # Bump when generated IR semantics change so source→IR disk index is invalidated
 # (source hash alone is stable across compiler fixes, e.g. fill() series keys).
 # v5: strategy series history + Pine na-aware ==/!=
-_DISK_META_VERSION = 67  # v65: time()/time_close() bucket a coarser timeframe or raise; v66: na/negative history, deferred var, array index, covariance, dayofyear; v67: host columns in execute signature
+_DISK_META_VERSION = 68  # v65: time()/time_close() bucket a coarser timeframe or raise; v66: na/negative history, deferred var, array index, covariance, dayofyear; v67: host columns in execute signature; v68: time()/time_close() bars_back + timeframe_bars_back
 _NJIT_CACHE_FALSE = "@numba.njit(cache=False)"
 _NJIT_CACHE_TRUE = "@numba.njit(cache=True)"
 

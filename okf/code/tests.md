@@ -7,7 +7,7 @@ tags: [code, tests]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-12-09T13:58:03Z
+  at: 2026-12-09T20:23:45Z
 sources:
   - id: tree
     resource: "tests"
@@ -234,7 +234,8 @@ okf_lock: generated
 - `test_table_export_parity.py` — TestCompileTableExport, TestInterpretTableExport, TestStyledTableDualHost, TestTableCellStorage
 - `test_technical_submodules_direct.py` — TestBasicAverages, TestBasicRanges, TestCommonCrossTrend, TestCommonPivotsUtils, TestCommonStats, TestEconomics, TestMovingAverages, TestOscillators, TestPatterns, TestSynthesizer, TestVolatility, ev
 - `test_time_parts.py` — test_apply_utc_parts_to_context, test_pine_dayofweek_sunday_is_one, test_utc_parts_matches_datetime_samples
-- `test_time_timeframe_bucket.py` — test_bare_time_does_not_call_the_bucket_helper, test_chart_equivalent_alias_is_not_rebucketed, test_chart_timeframe_stays_bar_open_and_close, test_coarser_timeframe_returns_bucket_not_chart_open, test_default_daily_chart_rejects_intraday_timeframe, test_foreign_time_lowers_to_shared_helper, test_session_timezone_and_bars_back_do_not_change_the_bucket, test_unsupported_time_args_agree
+- `test_time_timeframe_bucket.py` — test_bare_time_does_not_call_the_bucket_helper, test_chart_equivalent_alias_is_not_rebucketed, test_chart_timeframe_stays_bar_open_and_close, test_coarser_timeframe_returns_bucket_not_chart_open, test_default_daily_chart_rejects_intraday_timeframe, test_foreign_time_lowers_to_shared_helper, test_session_and_timezone_do_not_change_the_bucket, test_unsupported_time_args_agree
+- `test_timeframe_bars_back.py` — test_bars_back_applies_before_timeframe_bars_back, test_chart_bars_back_both_hosts, test_chart_timeframe_bars_back_both_hosts, test_coarser_timeframe_bars_back_both_hosts, test_foreign_time_lowering_includes_shift_helper, test_na_bars_back_is_ignored, test_too_many_positional_args_agree
 - `test_timeframe_change.py` — test_bucket_id_daily_and_hourly, test_builtin_uses_syminfo_timezone, test_calendar_bad_timezone_falls_back_utc, test_calendar_change_runtime_ny_dst_parity, test_calendar_day_dst_spring_forward, test_calendar_month_lengths_leap_year, test_calendar_tf_routing, test_calendar_week_starts_monday, test_missing_prev_after_bar_0_is_false, test_standalone_timeframe_change_still_false, test_timeframe_change_at_threads_timezone, test_timeframe_change_compile_matches_interpret
 - `test_timeframe_utility_coverage.py` — TestCalendarHelpers, TestPeriodFlagsAndChartPeriod, TestTimeframeEquivalenceAndBuckets, TestTimeframeInSecondsAndFromSeconds, TestTimeframeRuntime, TestUtilityDirectMixin, TestUtilityTimestampAndParts
 - `test_trail_intratick_residual.py` — test_one_ohlc_print_does_not_order_high_and_low_dual_host, test_tick_peak_fills_later_print_dual_host, test_tick_trough_fills_later_print_dual_host, test_unconfirmed_pierce_rolls_back_and_stop_holds_dual_host

@@ -15,6 +15,7 @@
 - [missing_features.md](missing_features.md) - Live package: hoox-pyne 0.7.5 (src/pynescript/about.py).
 - [numerical_validation_report.md](numerical_validation_report.md) - Validation Period: 15–20 November 2025.
 - [optimization_notes.md](optimization_notes.md) - This document describes the performance optimizations applied to PyneScript core features to improve parsing, evaluation, and AST manipulation efficiency.
+- [Interpret ↔ compile parity audit — 2026-12-09](parity_audit_2026-12-09.md) - Base: local main = origin/main = 960bc206abcc6d9692ddcb2c00b6e72e8e02b532.
 - [pine_v6_full_surface_inventory.md](pine_v6_full_surface_inventory.md) - Scope: Every registered evaluator builtin, major series/variables, language constructs, and known gaps.
 - [pinescript_implementation_status.md](pinescript_implementation_status.md) - This document provides a high-level summary of Pine Script™ v6 implementation status in PYNE. For the dispatch-oriented inventory with per-namespace counts, see…
 - [rating.md](rating.md) - This rating is based on the published claims and evidence in docs/compatibilityguarantee.md.

@@ -9503,8 +9503,10 @@ class CompilerVisitor(NodeVisitor):
         """Lower ``time`` / ``time_close``. No-arg chart path stays numeric.
 
         A timeframe, session, timezone, or bars-back argument calls
-        ``pine_time_call`` so both hosts share one bucket. Session, timezone,
-        and bars-back are forwarded and then ignored; they do not abort.
+        ``pine_time_call`` so both hosts share one bucket. ``bars_back`` is a
+        chart-bar shift applied first (``pine_time_shift``); the selected
+        timeframe is bucketed and then shifted by ``timeframe_bars_back``.
+        Session and timezone are forwarded and then ignored; they do not abort.
         """
         close = func_name == "time_close"
         chart = self._use_time_close() if close else "time_arr[__bar_idx]"
@@ -9514,21 +9516,22 @@ class CompilerVisitor(NodeVisitor):
         tf = args[0] if args else kwargs.get("timeframe")
         session = args[1] if len(args) > 1 else kwargs.get("session")
         tz = args[2] if len(args) > 2 else kwargs.get("timezone")
-        if len(args) > 3:
-            bars = args[3]
-        elif "timeframe_bars_back" in kwargs:
-            bars = kwargs["timeframe_bars_back"]
-        elif "bars_back" in kwargs:
-            bars = kwargs["bars_back"]
-        else:
-            bars = None
-        if len(args) > 4:
+        bars_back = args[3] if len(args) > 3 else kwargs.get("bars_back")
+        tf_bars_back = args[4] if len(args) > 4 else kwargs.get("timeframe_bars_back")
+        if len(args) > 5:
             extra: str | None = "extra arguments"
         elif unknown:
             extra = unknown[0]
         else:
             extra = None
-        if not supplied and session is None and tz is None and bars is None and extra is None:
+        if (
+            not supplied
+            and session is None
+            and tz is None
+            and bars_back is None
+            and tf_bars_back is None
+            and extra is None
+        ):
             return chart
         self.object_mode = True
 
@@ -9538,11 +9541,16 @@ class CompilerVisitor(NodeVisitor):
         flag = "True" if close else "False"
         supplied_flag = "True" if supplied else "False"
         extra_expr = "None" if extra is None else repr(extra)
-        close_expr = chart if close else "None"
+        base_open = "time_arr[__bar_idx]"
+        base_close = chart
+        if bars_back is not None:
+            base_open = f"pine_time_shift(time_arr, __bar_idx, {bars_back})"
+            if close:
+                base_close = f"pine_time_shift(time_close_arr, __bar_idx, {bars_back})"
         return (
             "pine_time_call("
-            f"time_arr[__bar_idx], {slot(tf)}, {supplied_flag}, {slot(session)}, {slot(tz)}, "
-            f"{slot(bars)}, {flag}, {close_expr}, {extra_expr})"
+            f"{base_open}, {slot(tf)}, {supplied_flag}, {slot(session)}, {slot(tz)}, "
+            f"{slot(tf_bars_back)}, {flag}, {base_close if close else 'None'}, {extra_expr})"
         )
 
     def _emit_time_close_init(self, lines: list[str], indent: str = "    ") -> None:
