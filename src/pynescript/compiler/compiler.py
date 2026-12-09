@@ -1650,7 +1650,13 @@ class CompilerVisitor(NodeVisitor):
         """Lower ``alert()`` / ``alertcondition()``; force object mode."""
         self.object_mode = True
         self.uses_alerts = True
-        loc = '__bar_idx, time_arr[__bar_idx], locals().get("__isconfirmed", True)'
+        # ``__isconfirmed`` is a bar-loop local (seeded by
+        # ``_emit_barstate_flag_inits`` and updated per realtime tick) and a
+        # trailing context param for UDFs (``_BARSTATE_CTX``). Reference it
+        # directly: the generated module is exec'd with a restricted
+        # ``__builtins__`` that has no ``locals``, so the old defensive
+        # ``locals().get("__isconfirmed", True)`` raised ``NameError``.
+        loc = "__bar_idx, time_arr[__bar_idx], __isconfirmed"
         if func_name == "alert":
             message = kwargs.get("message")
             if message is None:
