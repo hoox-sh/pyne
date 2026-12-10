@@ -1596,6 +1596,93 @@ def _disk_write_artifacts(
         _log.debug("disk compile cache write failed: %s", exc)
 
 
+# Curated ``__builtins__`` allowlist shared by every generated-module exec path.
+#
+# The disk-module loader (:func:`_import_disk_module` via importlib) and the
+# in-memory loader (:func:`_exec_generated` via ``exec``) run the *same*
+# compiler-derived module text. They must use the same allowlist so the sandbox
+# depth does not depend on whether the disk cache is warm.
+#
+# Deliberately absent: ``open``, ``exec``, ``eval``, ``compile``, ``globals``,
+# ``locals``, ``vars``, ``breakpoint``, ``input``, ``os``, ``subprocess``.
+# ``__import__`` is required by the fixed ``import`` statements the emitter
+# writes (all literal constants; no Pine-controlled string reaches an import
+# argument). Exception classes are emitted ``except`` targets and grant no
+# capability. See ``docs/security/restricted_exec_builtins_audit_2026-12-10.md``.
+_RESTRICTED_BUILTINS: dict[str, Any] = {
+    "__import__": __import__,  # required by the `import` statement
+    "abs": abs,
+    "all": all,
+    "any": any,
+    "ascii": ascii,
+    "bin": bin,
+    "bool": bool,
+    "bytearray": bytearray,
+    "bytes": bytes,
+    "callable": callable,
+    "chr": chr,
+    "classmethod": classmethod,
+    "complex": complex,
+    "dict": dict,
+    "divmod": divmod,
+    "enumerate": enumerate,
+    # Exception classes named by emitted ``except`` clauses. They are inert:
+    # catching one grants no filesystem/network/process capability. Without them
+    # the generated handler itself raises ``NameError`` on a restricted path.
+    "Exception": Exception,
+    "filter": filter,
+    "float": float,
+    "frozenset": frozenset,
+    "getattr": getattr,
+    "hasattr": hasattr,
+    "hash": hash,
+    "hex": hex,
+    "id": id,
+    "int": int,
+    "isinstance": isinstance,
+    "issubclass": issubclass,
+    "iter": iter,
+    "len": len,
+    "list": list,
+    "map": map,
+    "max": max,
+    "memoryview": memoryview,
+    "min": min,
+    "next": next,
+    "object": object,
+    "oct": oct,
+    "ord": ord,
+    "pow": pow,
+    "print": print,
+    "range": range,
+    "repr": repr,
+    "reversed": reversed,
+    "round": round,
+    "set": set,
+    "setattr": setattr,
+    "slice": slice,
+    "sorted": sorted,
+    "staticmethod": staticmethod,
+    "str": str,
+    "sum": sum,
+    "super": super,
+    "tuple": tuple,
+    "type": type,
+    "TypeError": TypeError,
+    "ValueError": ValueError,
+    "zip": zip,
+}
+
+
+def _restricted_builtins() -> dict[str, Any]:
+    """Return a fresh copy of the curated ``__builtins__`` allowlist.
+
+    A copy per module keeps one module from mutating the shared allowlist seen by
+    another; the keys/values are the same single source of truth.
+    """
+    return dict(_RESTRICTED_BUILTINS)
+
+
 def _import_disk_module(ir_key: str, code: str, *, object_mode: bool) -> Callable[..., Any] | None:
     """Load ``execute_script_compiled`` from a disk module (enables Numba file cache)."""
     if not _disk_cache_enabled():
@@ -1613,6 +1700,10 @@ def _import_disk_module(ir_key: str, code: str, *, object_mode: bool) -> Callabl
         if spec is None or spec.loader is None:
             return None
         module = importlib.util.module_from_spec(spec)
+        # Importlib injects the full builtins into module globals unless one is
+        # already present. Pin the curated allowlist *before* ``exec_module`` so
+        # this path has the same sandbox depth as the in-memory exec path.
+        module.__dict__["__builtins__"] = _restricted_builtins()
         sys.modules[mod_name] = module
         spec.loader.exec_module(module)
         fn = getattr(module, "execute_script_compiled", None)
@@ -1668,7 +1759,10 @@ def _try_load_disk_compiled(source: str, source_key: str) -> CompiledScript | No
                 raise CompileNumbaRequiredError("numba is required for numeric compile mode (pip install numba)")
             if not object_mode:
                 _warm_common_numba_builtins()
-            namespace: dict[str, Any] = {"__name__": "pynescript_compiled"}
+            namespace: dict[str, Any] = {
+                "__name__": "pynescript_compiled",
+                "__builtins__": _restricted_builtins(),
+            }
             # Disk file may have cache=True — fine for exec if Numba accepts it.
             exec(code_disk, namespace)  # noqa: S102
             fn = namespace.get("execute_script_compiled")
@@ -1719,73 +1813,10 @@ def _exec_generated(
         namespace: dict[str, Any] = {
             "__name__": "pynescript_compiled",
             # Restrict builtins so user-derived Pine code cannot reach the
-            # filesystem, network, or process through the exec()ed module.
-            # Generated code imports what it needs (numpy, numba_builtins) and
-            # should not rely on open/, __import__/, os, subprocess, etc.
-            "__builtins__": {
-                "__import__": __import__,  # required by the `import` statement
-                "abs": abs,
-                "all": all,
-                "any": any,
-                "ascii": ascii,
-                "bin": bin,
-                "bool": bool,
-                "bytearray": bytearray,
-                "bytes": bytes,
-                "callable": callable,
-                "chr": chr,
-                "classmethod": classmethod,
-                "complex": complex,
-                "dict": dict,
-                "divmod": divmod,
-                "enumerate": enumerate,
-                # Exception classes named by emitted ``except`` clauses. They
-                # are inert: catching one grants no filesystem/network/process
-                # capability. Without them the generated handler itself raises
-                # ``NameError`` on the restricted (cold-cache) exec path.
-                "Exception": Exception,
-                "filter": filter,
-                "float": float,
-                "frozenset": frozenset,
-                "getattr": getattr,
-                "hasattr": hasattr,
-                "hash": hash,
-                "hex": hex,
-                "id": id,
-                "int": int,
-                "isinstance": isinstance,
-                "issubclass": issubclass,
-                "iter": iter,
-                "len": len,
-                "list": list,
-                "map": map,
-                "max": max,
-                "memoryview": memoryview,
-                "min": min,
-                "next": next,
-                "object": object,
-                "oct": oct,
-                "ord": ord,
-                "pow": pow,
-                "print": print,
-                "range": range,
-                "repr": repr,
-                "reversed": reversed,
-                "round": round,
-                "set": set,
-                "setattr": setattr,
-                "slice": slice,
-                "sorted": sorted,
-                "staticmethod": staticmethod,
-                "str": str,
-                "sum": sum,
-                "super": super,
-                "tuple": tuple,
-                "type": type,
-                "TypeError": TypeError,
-                "ValueError": ValueError,
-                "zip": zip,
-            },
+            # filesystem, network, or process through the exec()ed module. This
+            # is the same allowlist the disk-module loader pins (single source of
+            # truth: ``_RESTRICTED_BUILTINS``).
+            "__builtins__": _restricted_builtins(),
         }
         try:
             exec(code, namespace)  # noqa: S102 — intentional compile pipeline

@@ -44,8 +44,10 @@ import numpy as np
 import pytest
 
 from pynescript.ast.helper import clear_parse_cache
+from pynescript.compiler.engine import _RESTRICTED_BUILTINS
 from pynescript.compiler.engine import CompileLoadError
 from pynescript.compiler.engine import _exec_generated
+from pynescript.compiler.engine import _import_disk_module
 from pynescript.compiler.engine import _transpile_once
 from pynescript.compiler.engine import clear_compile_cache
 from pynescript.compiler.engine import clear_disk_compile_cache
@@ -322,3 +324,89 @@ def test_restricted_exec_load_error_is_typed() -> None:
     """Sanity: a genuinely broken generated module still raises CompileLoadError."""
     with pytest.raises(CompileLoadError):
         _exec_generated("//@version=6\nindicator('x')\n", "def broken(:\n", [], object_mode=True)
+
+
+# --------------------------------------------------------------------------
+# 5. The default-on disk-module loader uses the same curated allowlist.
+#
+# The disk cache is on by default (``PYNE_COMPILE_DISK_CACHE=1``). It loads the
+# *same* compiler-derived module text through ``importlib`` instead of ``exec``.
+# Importlib injects the full builtins unless the module dict already has one, so
+# these tests pin that both loaders share ``_RESTRICTED_BUILTINS`` and that the
+# fixed imports still resolve under the restricted disk path.
+# --------------------------------------------------------------------------
+
+_FORBIDDEN_BUILTINS = ("open", "exec", "eval", "compile", "globals", "locals", "vars", "breakpoint")
+
+
+@pytest.fixture
+def disk_module(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force the default-on disk-module path with an isolated cache dir."""
+    monkeypatch.setenv("PYNE_COMPILE_DISK_CACHE", "1")
+    monkeypatch.setenv("PYNE_COMPILE_CACHE_DIR", str(tmp_path))
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.mark.parametrize("name", _FORBIDDEN_BUILTINS)
+def test_disk_module_loader_rejects_capability_names(disk_module: None, name: str) -> None:
+    module = f"def execute_script_compiled(*a, **k):\n    return {name}\n"
+    fn = _import_disk_module(f"disk-reject-{name}", module, object_mode=True)
+    assert fn is not None, "disk loader should import a well-formed module"
+    with pytest.raises(NameError):
+        fn()
+
+
+def test_disk_module_cache_hit_keeps_restricted_builtins(disk_module: None) -> None:
+    module = "def execute_script_compiled(*a, **k):\n    return open\n"
+    ir_key = "disk-hit-key"
+    first = _import_disk_module(ir_key, module, object_mode=True)
+    second = _import_disk_module(ir_key, module, object_mode=True)  # warm disk cache hit
+    assert first is not None and second is not None
+    for fn in (first, second):
+        assert set(fn.__globals__["__builtins__"]) == set(_RESTRICTED_BUILTINS)
+        with pytest.raises(NameError):
+            fn()
+
+
+def test_disk_and_cold_loaders_share_allowlist(disk_module: None) -> None:
+    module = "def execute_script_compiled(*a, **k):\n    return 1\n"
+    disk_fn = _import_disk_module("shared-allowlist", module, object_mode=True)
+    cold = _exec_generated("//@version=6\nindicator('x')\n", module, [], object_mode=True)
+    assert disk_fn is not None
+    disk_builtins = set(disk_fn.__globals__["__builtins__"])
+    cold_builtins = set(cold.execute.__globals__["__builtins__"])
+    assert disk_builtins == cold_builtins == set(_RESTRICTED_BUILTINS)
+    assert not (disk_builtins & set(_FORBIDDEN_BUILTINS))
+
+
+@pytest.mark.parametrize(
+    ("src", "object_mode"),
+    [
+        (_NUMERIC, False),
+        (_OBJECT, True),
+        (_STRATEGY, True),
+        (_ALERTS, True),
+    ],
+    ids=["numeric", "object", "strategy", "alerts"],
+)
+def test_disk_module_loader_resolves_fixed_imports(disk_module: None, src: str, object_mode: bool) -> None:
+    """The fixed import surface (numpy/numba/strategy/alerts) works when restricted."""
+    code, _titles, _kinds, _obj, _attrs = _transpile_once(src, force_object_mode=object_mode)
+    ir_key = f"disk-fixed-{object_mode}-{abs(hash(code)):x}"
+    fn = _import_disk_module(ir_key, code, object_mode=object_mode)
+    assert fn is not None, "fixed imports must resolve under the restricted disk loader"
+    assert callable(fn)
+
+
+def test_disk_path_legitimate_imports_run_and_cache_hit_matches(disk_module: None) -> None:
+    first = Runtime(symbol="TEST").run(_NUMERIC, _bars(), mode="compile")
+    assert "error" not in first, first.get("error")
+    # Drop in-process caches but keep the disk IR so the second run rehydrates
+    # through the disk-module loader (warm cache hit).
+    clear_compile_cache()
+    runtime_host._HOST_COMPILE_CACHE.clear()
+    second = Runtime(symbol="TEST").run(_NUMERIC, _bars(), mode="compile")
+    assert "error" not in second, second.get("error")
+    assert second["series"] == first["series"]
