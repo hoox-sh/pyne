@@ -7,7 +7,7 @@ tags: [code, tests]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-12-10T11:18:44Z
+  at: 2026-12-10T11:38:44Z
 sources:
   - id: tree
     resource: "tests"
@@ -53,6 +53,7 @@ okf_lock: generated
 - `test_collections.py` — TestArrayEdgeCorrectness, TestMapEvaluatorIntegration, TestMatrixEvaluatorIntegration, TestRound8SoftNaAndV6Indices
 - `test_compile_alert_locals.py` — restricted_module, test_alert_inside_udf_under_restricted_builtins, test_bar_loop_alerts_under_restricted_builtins, test_barstate_isconfirmed_semantics_agree, test_transpile_never_emits_forbidden_builtins
 - `test_compile_array_size_na_udt.py` — test_namespace_array_size_stub_keyword_matches_interpret, test_namespace_array_size_stub_matches_method, test_namespace_array_size_udt_stub_field_matches_interpret, test_nested_stub_chain_size_matches_interpret, test_real_empty_udt_array_field_is_zero, test_real_na_udt_array_field_stays_na, test_simple_stub_field_size_still_zero, test_stub_field_in_udt_size_matches_interpret, test_stub_method_return_size_matches_interpret
+- `test_compile_cache_env_isolation.py` — test_effective_compile_cache_dir_is_writable, test_suite_isolates_compile_cache_from_dotenv_leak
 - `test_compile_drawings_extras.py` — TestCompileBoxExtras, TestCompileLabelExtras, TestCompilePolylineExtras, TestExtrasDualHost
 - `test_compile_expr_parity.py` — test_compile_reports_literal_inputs, test_dynamic_for_limit_still_one_iteration, test_expr_interpret_matches_compile, test_for_counter_negative_preexisting, test_for_counter_shadows_preexisting_series, test_for_end_bound_grows_and_is_visited, test_for_end_expression_rereads_each_iteration, test_for_end_follows_array_size_grown_in_body, test_iff_na_is_na_on_compile, test_iff_numeric_stays_nopython, test_switch_na_still_matches, test_symbol_index_failure_is_a_diagnostic
 - `test_compile_na_parity.py` — test_expected_values, test_integer_mod_under_njit, test_interpret_matches_compile, test_interpret_nan_is_false_and_mod_sign, test_numeric_if_stays_nopython, test_syntax_error_without_details_is_message

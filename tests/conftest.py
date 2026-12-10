@@ -32,7 +32,9 @@ from pathlib import Path
 import pytest
 
 from pytest import Metafunc
+from pytest import MonkeyPatch
 from pytest import Parser
+from pytest import TempPathFactory
 
 
 # ``backend.app`` loads a developer's ``.env`` at import time (override=False).
@@ -40,6 +42,29 @@ from pytest import Parser
 # cannot leak into the suite and turn key validation into a network call.
 # Tests that exercise sqlite/redis override this with ``monkeypatch.setenv``.
 os.environ.setdefault("STORE_BACKEND", "json")
+
+
+@pytest.fixture(scope="session")
+def _compile_cache_root(tmp_path_factory: TempPathFactory) -> Path:
+    """Session-scoped writable root for the disk compile cache."""
+    return tmp_path_factory.mktemp("compile-cache")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_compile_cache_env(_compile_cache_root: Path, monkeypatch: MonkeyPatch) -> None:
+    """Keep the suite independent of a developer's ``.env`` compile-cache settings.
+
+    ``backend.app`` calls ``load_dotenv`` at import (collection) time, so a repo
+    ``.env`` with ``PYNE_COMPILE_CACHE_DIR=/data/compile-cache`` (the Docker path,
+    unwritable on a host checkout) otherwise leaks into every later test and
+    forces the restricted exec path. Force a writable directory per test and pin
+    the engine's documented defaults; ``monkeypatch`` restores the developer's
+    values on teardown. Tests that need a specific cache dir still override this
+    with ``monkeypatch.setenv``.
+    """
+    monkeypatch.setenv("PYNE_COMPILE_CACHE_DIR", str(_compile_cache_root))
+    monkeypatch.setenv("PYNE_COMPILE_DISK_CACHE", "1")
+    monkeypatch.setenv("PYNE_COMPILE_PREWARM", "1")
 
 
 tests_dir = Path(__file__).parent
