@@ -1739,6 +1739,11 @@ def _exec_generated(
                 "dict": dict,
                 "divmod": divmod,
                 "enumerate": enumerate,
+                # Exception classes named by emitted ``except`` clauses. They
+                # are inert: catching one grants no filesystem/network/process
+                # capability. Without them the generated handler itself raises
+                # ``NameError`` on the restricted (cold-cache) exec path.
+                "Exception": Exception,
                 "filter": filter,
                 "float": float,
                 "frozenset": frozenset,
@@ -1777,6 +1782,8 @@ def _exec_generated(
                 "super": super,
                 "tuple": tuple,
                 "type": type,
+                "TypeError": TypeError,
+                "ValueError": ValueError,
                 "zip": zip,
             },
         }
