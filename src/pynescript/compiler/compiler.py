@@ -654,6 +654,10 @@ class CompilerVisitor(NodeVisitor):
         self.udt_var_types: dict[str, str] = {}
         # type name → field name → field type id (``StatsData.wins`` → ``SideStats``)
         self.udt_field_types: dict[str, dict[str, str]] = {}
+        # type name → field names whose default is an unknown library call. The
+        # field holds an interpret ``_StubLib``; ``size``/``length``/``len`` on
+        # it (or any member chain rooted there) is 0, not na.
+        self.udt_stub_fields: dict[str, set[str]] = {}
         self.map_vars: set[str] = set()  # var map names (single object, not series)
         self.scalar_vars: set[str] = set()  # non-series locals (map handles, etc.)
         # ``once`` fired flags (Aug 2026). Script-level bools stay nopython;
@@ -1924,12 +1928,15 @@ class CompilerVisitor(NodeVisitor):
         fields: list[str] = []
         defaults: dict[str, str] = {}
         field_types: dict[str, str] = {}
+        stub_fields: set[str] = set()
         for stmt in node.body:
             if isinstance(stmt, ast.Assign) and isinstance(stmt.target, ast.Name):
                 fields.append(stmt.target.id)
                 val = getattr(stmt, "value", None)
                 if val is not None:
                     defaults[stmt.target.id] = self.visit(val)
+                    if self._is_unknown_library_call(val):
+                        stub_fields.add(stmt.target.id)
                 tn = self._type_spec_name(getattr(stmt, "type", None))
                 if tn:
                     field_types[stmt.target.id] = tn
@@ -1937,6 +1944,8 @@ class CompilerVisitor(NodeVisitor):
         self.udt_field_defaults[node.name] = defaults
         if field_types:
             self.udt_field_types[node.name] = field_types
+        if stub_fields:
+            self.udt_stub_fields[node.name] = stub_fields
         return ""  # type definitions are compile-time only
 
     def visit_EnumDef(self, node: ast.EnumDef):
@@ -2629,13 +2638,7 @@ class CompilerVisitor(NodeVisitor):
         # ``size``/``length``/``len`` are 0; remember the name so a stub field
         # size (``zigZag.pivots.size()``) reaches the same runtime.error.
         _rhs = getattr(node, "value", None)
-        if (
-            isinstance(_rhs, ast.Call)
-            and isinstance(_rhs.func, ast.Attribute)
-            and isinstance(_rhs.func.value, ast.Name)
-            and _rhs.func.value.id in self.import_aliases
-            and (_rhs.func.value.id, _rhs.func.attr) not in self.library_methods
-        ):
+        if self._is_unknown_library_call(_rhs):
             self.library_stub_vars.add(name)
         else:
             self.library_stub_vars.discard(name)
@@ -8101,13 +8104,52 @@ class CompilerVisitor(NodeVisitor):
         # Multi-unpack destinations need a sequence; single assign gets None.
         return "None"
 
+    def _is_unknown_library_call(self, node) -> bool:
+        """True for ``alias.member(...)`` with no inlined library method.
+
+        Interpret resolves such a call to a chainable ``_StubLib`` (any member
+        access or call returns the stub itself); the compiler lowers it to
+        ``np.nan``. Used to mark stub-holding names and UDT fields.
+        """
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in self.import_aliases
+            and (node.func.value.id, node.func.attr) not in self.library_methods
+        )
+
     def _is_library_stub_receiver(self, expr) -> bool:
-        """True for ``x`` / ``x.field`` where ``x`` is an import-stub object."""
-        if isinstance(expr, ast.Name):
-            return expr.id in self.library_stub_vars
-        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
-            return expr.value.id in self.library_stub_vars
-        return False
+        """True when *expr* is rooted at an import-stub object.
+
+        Interpret's ``_StubLib`` returns itself from every member access and
+        call, so ``x``, ``x.field``, ``x.a.b``, ``x.method().field``, and a UDT
+        field whose default is an unknown library call (``b.s.pivots``) are all
+        stubs. ``size``/``length``/``len`` on any of them is 0, not na.
+        """
+        node = expr
+        while True:
+            if isinstance(node, ast.Name):
+                return node.id in self.library_stub_vars
+            if isinstance(node, ast.Attribute):
+                if self._is_udt_stub_field(node):
+                    return True
+                node = node.value
+                continue
+            if isinstance(node, ast.Call):
+                node = node.func
+                continue
+            return False
+
+    def _is_udt_stub_field(self, node: ast.Attribute) -> bool:
+        """True when ``base.field`` is a UDT field seeded from an unknown library call."""
+        base = node.value
+        if not isinstance(base, ast.Name):
+            return False
+        type_id = self.udt_var_types.get(base.id)
+        if not type_id:
+            return False
+        return node.attr in self.udt_stub_fields.get(type_id, ())
 
     def _call_prefers_array_method(self, func: ast.Attribute) -> bool:
         """True when ``recv.verb()`` is a collection builtin, not a user method."""
