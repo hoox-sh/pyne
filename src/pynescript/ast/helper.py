@@ -134,6 +134,14 @@ class _ThreadParseEngine:
         self.lexer.reset()
         self.tokens.setTokenSource(self.lexer)
         self.parser.setTokenStream(self.tokens)
+        # Parser.reset() (called by setTokenStream) clears ``_ctx`` but leaves
+        # ``state`` at the previous parse's exit state. The start rule builds
+        # its root context with ``invokingState = self.state`` *before*
+        # enterRule() assigns it, so a stale non-negative state makes error
+        # recovery walk an ATN state that may start with an EpsilonTransition
+        # (which has no ``followState``). Pin the root state; enterRule() sets
+        # the real rule state immediately after.
+        self.parser.state = -1
         return self.lexer, self.tokens, self.parser
 
 

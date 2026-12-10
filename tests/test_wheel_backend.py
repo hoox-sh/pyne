@@ -59,8 +59,9 @@ _DIST_FOR_IMPORT = {
 }
 
 # Named by the packaging card: do not copy these from ``[pro]`` unless the
-# datafeed import graph actually reaches them.
-_PRO_STACK_NOT_ON_DATAFEED = ("matplotlib", "numba", "redis")
+# datafeed import graph actually reaches them. Redis is reached (the gateway's
+# API-key validation can select the Redis key store), so it lives in the extra.
+_PRO_STACK_NOT_ON_DATAFEED = ("matplotlib", "numba")
 
 _DATAFEED_MODULES = (
     "backend/__init__.py",

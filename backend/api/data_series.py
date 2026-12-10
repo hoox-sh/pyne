@@ -218,7 +218,7 @@ def provider_for(exchange: str, market: str = "spot") -> Any | None:
     a restart. ``None`` is never cached — a missing-CCXT answer must not pin
     later tests/process states that install it.
     """
-    _, credentials = datafeed._resolve_session(exchange, "")
+    _, credentials = datafeed._resolve_session(datafeed._session_owner(), exchange, "")
     key = _provider_cache_key(exchange, credentials, market)
     now = time.monotonic()
     with _provider_guard:
@@ -258,7 +258,7 @@ _PROVIDER_TTL_S = 1800.0
 
 def _fetch_lock_for_exchange(exchange: str, market: str = "spot") -> threading.Lock:
     """Fetch-serialization lock for the cached provider of *exchange*."""
-    _, credentials = datafeed._resolve_session(exchange, "")
+    _, credentials = datafeed._resolve_session(datafeed._session_owner(), exchange, "")
     key = _provider_cache_key(exchange, credentials, market)
     with _provider_guard:
         return _fetch_locks.setdefault(key, threading.Lock())

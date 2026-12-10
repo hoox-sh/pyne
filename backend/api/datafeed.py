@@ -55,6 +55,7 @@ from typing import Any
 
 from flask import Blueprint
 from flask import g
+from flask import has_request_context
 from flask import jsonify
 from flask import request
 
@@ -108,7 +109,14 @@ _sessions: dict[tuple[str, str], dict[str, str]] = {}
 
 
 def _session_owner() -> str:
-    """Key-store id of the authenticated caller, or ``anonymous``."""
+    """Key-store id of the authenticated caller, or ``anonymous``.
+
+    Background callers (the gap healer, feed workers) run without a request
+    context; they resolve to ``anonymous`` so provider construction still falls
+    back to operator env credentials instead of raising on ``g``.
+    """
+    if not has_request_context():
+        return "anonymous"
     api_key = getattr(g, "api_key", None)
     return str(getattr(api_key, "key_id", "") or "anonymous")
 

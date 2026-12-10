@@ -43,6 +43,22 @@ from pytest import TempPathFactory
 # Tests that exercise sqlite/redis override this with ``monkeypatch.setenv``.
 os.environ.setdefault("STORE_BACKEND", "json")
 
+# A repo ``.env`` may point ``REDIS_URL`` at a live server. ``free_limits``
+# builds its process-wide rate limiters at import time, so an order-dependent
+# import of ``backend.app`` (which loads ``.env``) would otherwise swap the
+# in-memory limiter for ``_RedisRateLimiter`` and break the deterministic
+# rate-limit assertions. Pin it empty here; Redis-specific tests opt back in
+# with ``monkeypatch.setenv``. ``load_dotenv(override=False)`` keeps this value.
+os.environ["REDIS_URL"] = ""
+
+# ``backend.app`` starts the background gap healer at import (collection) time,
+# before ``PYTEST_CURRENT_TEST`` exists, so its guard cannot see the test run.
+# The daemon would then sweep between tests, after ``monkeypatch`` restores the
+# ``.env`` ``/data`` paths, and log ``Permission denied: '/data'``. Disable it
+# for collection; ``tests/test_gap_healer.py`` clears this and drives
+# ``sweep_once`` directly.
+os.environ["PYNE_GAP_HEAL"] = "0"
+
 
 @pytest.fixture(scope="session")
 def _compile_cache_root(tmp_path_factory: TempPathFactory) -> Path:
@@ -65,6 +81,25 @@ def _isolate_compile_cache_env(_compile_cache_root: Path, monkeypatch: MonkeyPat
     monkeypatch.setenv("PYNE_COMPILE_CACHE_DIR", str(_compile_cache_root))
     monkeypatch.setenv("PYNE_COMPILE_DISK_CACHE", "1")
     monkeypatch.setenv("PYNE_COMPILE_PREWARM", "1")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_data_paths_env(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """Keep the suite off a developer's ``.env`` ``/data`` volume.
+
+    The repo ``.env`` ships the Docker paths (``/data/api_keys.json``,
+    ``/data/series``, ``/data/sessions.db``, ``/data/runner.db``). ``/data``
+    does not exist on a host checkout, so any store opened against those paths
+    would fail on a missing parent. Point each store at a writable per-test
+    directory; tests that assert a specific store path still override this with
+    ``monkeypatch.setenv`` (their values win because the test fixture runs
+    after this autouse one).
+    """
+    monkeypatch.setenv("API_KEY_STORE", str(tmp_path / "api_keys.json"))
+    monkeypatch.setenv("API_KEY_STORE_SQLITE", str(tmp_path / "api_keys.db"))
+    monkeypatch.setenv("PYNE_DATA_DIR", str(tmp_path / "series"))
+    monkeypatch.setenv("PYNE_SESSION_DB", str(tmp_path / "sessions.db"))
+    monkeypatch.setenv("PYNE_RUNNER_DB", str(tmp_path / "runner.db"))
 
 
 tests_dir = Path(__file__).parent
