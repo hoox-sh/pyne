@@ -94,6 +94,71 @@ z = lib.newInstance()
 plot(z.pivots.{alias}(), "sz")
 """
 
+# Namespace form: ``array.size(stub)``. The stub is an empty collection
+# (``__len__`` / ``.size()`` = 0); ``_StubLib.__iter__`` pads to 8 ``None``
+# slots for multi-assign unpacking, which used to leak ``8`` into interpret.
+_NAMESPACE_ARRAY_SIZE_STUB = """//@version=6
+indicator("namespace array.size stub")
+import ns/Lib/1 as lib
+z = lib.newInstance()
+plot(array.size(z.pivots), "sz")
+"""
+
+_NAMESPACE_ARRAY_SIZE_STUB_KEYWORD = """//@version=6
+indicator("namespace array.size stub keyword")
+import ns/Lib/1 as lib
+z = lib.newInstance()
+plot(array.size(id=z.pivots), "sz")
+"""
+
+_NAMESPACE_ARRAY_SIZE_UDT_STUB_FIELD = """//@version=6
+indicator("namespace array.size udt stub field")
+import ns/Lib/1 as lib
+type Box
+    float pad = 1.0
+    zigzag.ZigZag s = lib.newInstance()
+b = Box.new()
+plot(array.size(b.s.pivots), "sz")
+"""
+
+_METHOD_SIZE_STUB = """//@version=6
+indicator("method size stub")
+import ns/Lib/1 as lib
+z = lib.newInstance()
+plot(z.pivots.{alias}(), "sz")
+"""
+
+
+def test_namespace_array_size_stub_matches_method(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``array.size(stub)`` = 0 on both hosts, matching ``stub.size()``.
+
+    Regression for the residual 8-vs-na divergence: interpret's ``_StubLib``
+    ``__iter__`` pads to 8 for unpacking, which leaked ``8`` into the namespace
+    form while compile lowered the stub to ``na``. Both now match the method
+    form's established ``0`` (empty collection) semantics.
+    """
+    interp_ns, compiled_ns = _both(_NAMESPACE_ARRAY_SIZE_STUB, monkeypatch)
+    assert interp_ns == [0, 0, 0]
+    assert compiled_ns == interp_ns
+    # Method form must stay 0 on both hosts (the semantics we mirror).
+    interp_m, compiled_m = _both(_METHOD_SIZE_STUB.format(alias="size"), monkeypatch)
+    assert interp_m == [0, 0, 0]
+    assert compiled_m == interp_m
+
+
+def test_namespace_array_size_stub_keyword_matches_interpret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``array.size(id=stub)`` — keyword arg form — is 0 on both hosts."""
+    interp, compiled = _both(_NAMESPACE_ARRAY_SIZE_STUB_KEYWORD, monkeypatch)
+    assert interp == [0, 0, 0]
+    assert compiled == interp
+
+
+def test_namespace_array_size_udt_stub_field_matches_interpret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``array.size(b.s.pivots)`` — stub reached via a real UDT field — is 0 on both."""
+    interp, compiled = _both(_NAMESPACE_ARRAY_SIZE_UDT_STUB_FIELD, monkeypatch)
+    assert interp == [0, 0, 0]
+    assert compiled == interp
+
 
 @pytest.mark.parametrize("alias", ["size", "length", "len"])
 def test_stub_field_in_udt_size_matches_interpret(alias: str, monkeypatch: pytest.MonkeyPatch) -> None:

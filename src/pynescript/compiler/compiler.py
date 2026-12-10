@@ -5944,6 +5944,17 @@ class CompilerVisitor(NodeVisitor):
                 if skipped_reason:
                     self.library_inline_error = f"library type {lib_type_alias}.{lib_type_name} is not supported: {skipped_reason}; use mode=interpret or auto"
                     return "np.nan"
+            elif (
+                isinstance(func.value, ast.Name)
+                and func.value.id == "array"
+                and func.attr == "size"
+                and self._array_size_arg_is_stub(node)
+            ):
+                # Namespace form ``array.size(stub)`` must match the method form
+                # ``stub.size()`` (0) on both hosts. The stub arg lowers to na,
+                # so the generic ``array_size_value(na)`` path would diverge
+                # from interpret, whose ``_StubLib`` is an empty collection.
+                return "0"
             elif isinstance(func.value, ast.Name) and func.value.id in _NS:
                 func_name = f"{func.value.id}_{func.attr}"
             elif func.attr in ("size", "length", "len") and self._is_library_stub_receiver(func.value):
@@ -8150,6 +8161,21 @@ class CompilerVisitor(NodeVisitor):
         if not type_id:
             return False
         return node.attr in self.udt_stub_fields.get(type_id, ())
+
+    def _array_size_arg_is_stub(self, node: ast.Call) -> bool:
+        """True when ``array.size(<arg>)`` receives an import-stub receiver.
+
+        The stub's ``size``/``length``/``len`` (method form) are 0 in interpret;
+        the namespace form must not lower the stub to ``na`` and diverge.
+        """
+        for arg in node.args:
+            name = getattr(arg, "name", None)
+            if name not in (None, "id"):
+                continue
+            value = getattr(arg, "value", arg)
+            if self._is_library_stub_receiver(value):
+                return True
+        return False
 
     def _call_prefers_array_method(self, func: ast.Attribute) -> bool:
         """True when ``recv.verb()`` is a collection builtin, not a user method."""

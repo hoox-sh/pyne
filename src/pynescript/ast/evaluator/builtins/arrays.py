@@ -334,6 +334,14 @@ class ArrayBuiltinsMixin(BuiltinDispatchMixin):
         # Reference Pine: array.size(na) → na
         if value is None:
             return None
+        # Unresolved-import stub (``_StubLib``) is an empty collection: its
+        # ``__len__`` and ``.size()`` are 0, so the method form ``stub.size()``
+        # already yields 0. Do not fall through to ``_coerce_optional_list``:
+        # the stub's ``__getattr__`` returns itself for ``history`` and its
+        # ``__iter__`` pads to 8 ``None`` slots for multi-assign unpacking,
+        # which would leak ``8`` here instead of the stub's true size (0).
+        if getattr(value, "__pine_import_stub__", False):
+            return 0
         sequence = self._coerce_optional_list(value)
         if sequence is None:
             # Non-array (e.g. stub/miswired security) — soft-na rather than hard fail
