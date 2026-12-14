@@ -1,6 +1,12 @@
-## [Unreleased]
+## [0.7.7] — 2026-12-14
 
 ### Added
+
+- **`timeframe_bars_back` is honoured on `time()` and `time_close()`.** The shared `_eval_time_call` applies the offset on the selected timeframe after the host applies chart `bars_back` (positive = past bar, negative = expected forward). Interpret resolves it from `time` / `time_close` history; compile emits `pine_time_shift` with clamping. Disk IR cache v68. Pinned by `tests/test_timeframe_bars_back.py`.
+
+- **`aggressor_side` is available (November 2026 surface).** `1` is `aggressor.buy` and `2` is `aggressor.sell`, meaningful only on the `1T` timeframe; any other timeframe or unknown value stays `na` rather than inventing a side. Wired through the runtime host, compile mode, and the language server (hover, highlight, semantic tokens). Pinned by `tests/test_aggressor_detection.py`.
+
+- **Compile mode accepts generic host columns.** A caller can supply arbitrary named series instead of the fixed OHLCV set; compile lowers them like built-in series. Pinned by `tests/test_compiler_host_columns.py`.
 
 - **CLI now carries copyright and trademark attribution.** `pyne` bare invocation, `--help`, and `pyne info` print a one-line notice: `(c) 2024-2026 jango_blockchained · Pine Script™/TradingView® — trademarks of TradingView, Inc.` The `info` payload gains a `notice` key (additive).
 
@@ -9,6 +15,24 @@
 - **`pyne runner history` query string is URL-encoded** (`urlencode`), so a `script_id` containing `&` / `=` / spaces no longer injects query parameters into `/cron/history`.
 - **`pyne compile` / compile engine repairs truncated-but-plausible scripts again.** The clean-source fast path in `compile_script` now verifies the source parses before skipping the repair pass (e.g. `//@version=6\nindicator(`); when it does not parse it falls back to the sanitizer, restoring the documented `compile` behavior for malformed scrapes. Perf for genuinely clean scripts is unchanged (the fallback parse is cache-hit on the transpile path).
 - **`pyne download-builtins` documents its fail-closed behavior.** The command is retained for CLI compatibility; without the (excluded) `pine_facade` helper it exits with a clear "removed from this package" message. Public docs now say it fails closed.
+- **Alert codegen references `__isconfirmed` directly instead of `locals()`.** Generated modules exec'd through `_exec_generated` get a restricted `__builtins__` without `locals`, so every alert script raised `NameError` whenever the disk module cache was unavailable (`PYNE_COMPILE_DISK_CACHE=0`, cold cache, or a failed import). `__isconfirmed` is a real bar-loop local and a UDF trailing context parameter. Pinned by `tests/test_compile_alert_locals.py`.
+- **UDT and library `update()` lower identically in interpret and compile.** A user-defined-type or library `update()` call no longer diverges between the two hosts.
+- **`array.size` on a stub UDT field or a namespace stub returns 0 on both hosts.** The namespace form previously returned 8 in interpret — a `_StubLib.__iter__` padding artifact — and `na` in compile, while the method form was already 0. Genuine `na` array ids stay `na`, and stub iteration / multi-assign unpacking are untouched.
+- **The restricted exec allowlist includes `Exception`, `TypeError`, and `ValueError`.** Codegen emits them in `except` clauses; on the restricted path the handler itself raised `NameError`, so an order-fill error was reported as a runtime error. These are inert classes — no `eval` / `exec` / `locals` / `globals` / `compile` was added. Pinned by `tests/test_compile_restricted_builtins.py`.
+- **The disk-module loader and the in-memory exec path share one restricted `__builtins__`.** `importlib` injected full builtins into module globals unless one was already present, so the default-on disk loader ran compiler-derived text at a shallower sandbox depth than `_exec_generated`. The allowlist is now a single `_RESTRICTED_BUILTINS` source of truth applied before `exec_module` and on the fallback exec namespace; the fixed import surface still resolves.
+- **The API image ships `gunicorn_conf.py`.** The prod entrypoint could not find its gunicorn config without the copy.
+
+### Security
+
+- **The restricted-exec import surface is audited and pinned.** `__import__` is required by the compiler's fixed import statements, and no Pine-controlled string (source, library namespace / name / alias, `input.string`, `request.*`) is interpolated into an import argument; unknown Pine calls lower to an inert stub, so `__import__` is not reachable from user code. Audit in `docs/security/restricted_exec_builtins_audit_2026-12-10.md`, regression in `tests/test_compile_restricted_imports.py`.
+
+### Tests
+
+- **A repo `.env` no longer leaks into the test suite.** An autouse fixture pins a writable compile-cache directory and per-test store paths, so `PYNE_COMPILE_CACHE_DIR=/data/compile-cache` and the `/data/*` store paths shipped in `.env` no longer force the restricted exec path or fail on a missing parent. `REDIS_URL` and `PYNE_GAP_HEAL` are pinned off at collection so import-time rate limiters and the gap healer stay deterministic.
+- **`_resolve_session(owner, exchange, cred)` call sites pass the session owner.** `data_series` provider construction and fetch locks now pass `datafeed._session_owner()`, which returns `anonymous` outside a request context instead of raising on `g`, so background callers still fall back to operator env credentials.
+- **The `datafeed` extra includes `redis`.** The gateway's API-key validation can select `STORE_BACKEND=redis`, so `redis>=5.0.0` is on that import path.
+- **The threaded ANTLR parse engine resets parser state between parses.** `setTokenStream` clears `_ctx` but leaves `state` at the previous parse's exit state; a stale non-negative state could make error recovery walk an `EpsilonTransition`, which has no `followState`.
+- **`scripts/verify.sh all` is green.** The pre-existing gate reds are cleared.
 
 ## [0.7.5] — 2026-11-23
 
