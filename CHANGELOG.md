@@ -1,3 +1,11 @@
+## [0.7.8] — 2026-12-17
+
+### Fixed
+
+- **LSP semantic diagnostics stop reporting false S003 qualifier mismatches.** `var` / `varip` bindings are series-qualified (they persist across bars), `input.source` / `input.price` infer as numeric input values, and documentation prose containing `→` (e.g. `label.new → get_x → x.tostring`) is no longer mistaken for a builtin return type. Pinned by `tests/test_lsp_semantics.py`.
+
+- **Format Document honours cosmetic lint rules.** `textDocument/formatting` wraps lines over the shared `MAX_LINE_LENGTH` (120) at parse-safe continuation points, splits long `//` comments, trims trailing whitespace, and ends non-empty files with a newline so C002/C004 clear; wraps are verified against the original AST dump and formatting is idempotent. Long string literals/tokens that cannot be wrapped stay untouched and the C002 QuickFix is hidden when formatting cannot clear every C002. C001 (identifier renaming) is intentionally not applied. Pinned by `tests/test_lsp_semantics.py`, `tests/test_lsp_features.py`, and `tests/test_audit_unparser_2026_11_22.py`.
+
 ## [0.7.7] — 2026-12-14
 
 ### Added
