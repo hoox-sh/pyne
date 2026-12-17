@@ -1744,7 +1744,11 @@ _C002_LONG_TITLE = (
     "This is a very very very very very very very very very very very "
     "very very very very very very very very very very long line"
 )
-_C002_SRC = f'//@version=6\nindicator(  "t"  )\nplot(  ta.sma( close,14 ), title="{_C002_LONG_TITLE}"  )\n'
+_C002_LONG_BREAKABLE = (
+    'plot(  ta.sma( close,14 ), title="t", color=color.red, linewidth=2, '
+    "style=plot.style_line, trackprice=true, histbase=0.0  )"
+)
+_C002_SRC = f'//@version=6\nindicator(  "t"  )\n{_C002_LONG_BREAKABLE}\n'
 
 
 def _code_action_params(uri: str = "file:///t.pine") -> lsp.CodeActionParams:
@@ -1793,7 +1797,7 @@ class TestC002QuickFix:
         actions_empty = handle_code_action(_code_action_params(), _C002_SRC, [])
         assert not any(a.kind == lsp.CodeActionKind.QuickFix for a in actions_empty)
 
-    def test_c002_quickfix_hidden_when_unchanged(self) -> None:
+    def test_c002_quickfix_clears_warning_and_is_idempotent(self) -> None:
         from pynescript.ast.linter import lint_script
 
         formatted = handle_formatting(_format_params(), _C002_SRC)
@@ -1801,7 +1805,7 @@ class TestC002QuickFix:
         src = formatted[0].new_text
         assert handle_formatting(_format_params(), src) == []
         warnings = lint_script(src)
-        assert any(w.code == "C002" for w in warnings)
+        assert not any(w.code == "C002" for w in warnings)
         actions = handle_code_action(_code_action_params(), src, warnings)
         assert not any(a.kind == lsp.CodeActionKind.QuickFix for a in actions)
 
@@ -1815,10 +1819,23 @@ class TestC002QuickFix:
         actions = handle_code_action(_code_action_params(), src, warnings)
         assert not any(a.kind == lsp.CodeActionKind.QuickFix for a in actions)
 
+    def test_c002_quickfix_hidden_when_unbreakable_line_remains(self) -> None:
+        from pynescript.ast.linter import lint_script
+
+        src = f'//@version=6\nindicator("t")\nplot(close, title="{_C002_LONG_TITLE}")\n'
+        warnings = lint_script(src)
+        assert any(w.code == "C002" for w in warnings)
+        formatted = handle_formatting(_format_params(), src)
+        assert formatted
+        assert any(w.code == "C002" for w in lint_script(formatted[0].new_text))
+        actions = handle_code_action(_code_action_params(), src, warnings)
+        assert not any(a.kind == lsp.CodeActionKind.QuickFix for a in actions)
+
     def test_c002_one_fix_for_multiple_long_lines(self) -> None:
         from pynescript.ast.linter import lint_script
 
-        src = _C002_SRC + f'plot(close, title="{_C002_LONG_TITLE}")\n'
+        second = 'plot(close, title="t", color=color.red, linewidth=2, style=plot.style_line, trackprice=true, histbase=0.0, display=display.none)\n'
+        src = _C002_SRC + second
         warnings = lint_script(src)
         assert sum(1 for w in warnings if w.code == "C002") >= 2
         actions = handle_code_action(_code_action_params(), src, warnings)
@@ -1828,7 +1845,7 @@ class TestC002QuickFix:
     def test_c002_does_not_replace_w001_or_convert(self) -> None:
         from pynescript.ast.linter import lint_script
 
-        src = f'indicator(  "t"  )\nplot(  close, title="{_C002_LONG_TITLE}"  )\n'
+        src = f'indicator(  "t"  )\n{_C002_LONG_BREAKABLE}\n'
         warnings = lint_script(src)
         assert any(w.code == "C002" for w in warnings)
         actions = handle_code_action(_code_action_params(), src, warnings)

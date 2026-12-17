@@ -759,6 +759,10 @@ class SymbolIndex:
         inferred = self.infer_type(node.value, scope)
         type_label = binding_type(declared, inferred)
         mode = _mode_name(node.mode)
+        if mode in {"var", "varip"}:
+            # ``var`` / ``varip`` bindings persist across bars, so even a
+            # constant initializer yields a series-qualified variable.
+            type_label = _with_qualifier(type_label, "series")
         for target in _assign_targets(node):
             if not isinstance(target, ast.Name):
                 continue
@@ -1605,29 +1609,33 @@ def _builtin_return_type(name: str) -> str | None:
     # says ``→ int value``. Keep this ahead of generic doc parsing.
     if name.startswith("input."):
         leaf = name.split(".", 1)[1]
-        if leaf in {
-            "int",
-            "float",
-            "bool",
-            "string",
-            "color",
-            "symbol",
-            "session",
-            "source",
-            "time",
-            "timeframe",
-            "price",
-        }:
-            return f"input {leaf}"
+        # ``input.source`` / ``input.price`` select a numeric series value,
+        # not a distinct "source"/"price" value type; string selectors return
+        # strings and ``input.time`` returns int.
+        value_types = {
+            "int": "int",
+            "float": "float",
+            "bool": "bool",
+            "string": "string",
+            "color": "color",
+            "source": "float",
+            "price": "float",
+            "symbol": "string",
+            "session": "string",
+            "timeframe": "string",
+            "time": "int",
+        }
+        if leaf in value_types:
+            return f"input {value_types[leaf]}"
         return "input"
     detail = str(info.get("detail") or "")
     if "→" in detail:
         result = detail.split("→", 1)[1].strip()
         return result or None
     documentation = str(info.get("documentation") or "")
-    match = re.search(r"→\s*([^\n.]+)", documentation)
-    if match:
-        return match.group(1).strip()
+    doc_type = _doc_arrow_return_type(documentation)
+    if doc_type:
+        return doc_type
     if name.startswith("ta."):
         return "series float"
     if name.startswith("math."):
@@ -1645,6 +1653,51 @@ def _builtin_return_type(name: str) -> str | None:
         return "matrix"
     if name in {"map.new", "map.copy"}:
         return "map"
+    return None
+
+
+_RETURN_BASES = frozenset(
+    {
+        "int",
+        "float",
+        "bool",
+        "string",
+        "color",
+        "line",
+        "linefill",
+        "label",
+        "box",
+        "table",
+        "polyline",
+        "plot",
+        "hline",
+        "array",
+        "matrix",
+        "map",
+        "chart.point",
+    }
+)
+
+
+def _doc_arrow_return_type(documentation: str) -> str | None:
+    """Extract a return type from prose docs only when it is a real type label.
+
+    Metadata documentation uses ``→`` both for return types (``input.int(...)
+    → int value``) and for prose ("``label.new`` → get_x → x.tostring"). The
+    latter must not be mistaken for a Pine type; reject anything that is not a
+    plain qualifier + known base type (or tuple shape).
+    """
+    match = re.search(r"→\s*([^\n.]+)", documentation)
+    if not match:
+        return None
+    candidate = match.group(1).strip().strip("`").strip()
+    if not candidate or "→" in candidate or "(" in candidate or ")" in candidate:
+        return None
+    if candidate.startswith("tuple["):
+        return candidate
+    _qualifier, base = split_qualified_type(candidate)
+    if base in _RETURN_BASES:
+        return candidate
     return None
 
 

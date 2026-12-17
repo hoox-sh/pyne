@@ -188,18 +188,421 @@ def has_unpreserved_comments(source: str, tree: Any | None = None) -> bool:
 
 
 def _format_text(source: str, tree: Any) -> str:
-    """Canonical unparse, with comments spliced back in when present."""
+    """Canonical unparse, with comments spliced back in when present.
+
+    Cosmetic rules the linter reports (C002/C004) are part of formatting:
+    lines over :data:`~pynescript.ast.linter.MAX_LINE_LENGTH` are wrapped at
+    safe continuation points and a non-empty file ends with one newline.
+    Trailing whitespace is trimmed. C001 (identifier renaming) is deliberately
+    not applied because renaming can change references/semantics.
+    """
     from pynescript.ast.unparser import NodeUnparser
 
     formatted = NodeUnparser().visit(tree)
     if not formatted:
         return _safe_whitespace_format(source) if _has_comments(source, tree) else formatted
-    if not _has_comments(source, tree):
-        return formatted
+    if _has_comments(source, tree):
+        try:
+            formatted = _splice_comments(source, formatted)
+        except Exception:
+            formatted = _safe_whitespace_format(source)
+    limit = _line_limit()
+    formatted = _wrap_long_lines(formatted, tree, limit)
+    if formatted and not formatted.endswith("\n"):
+        formatted += "\n"
+    return formatted
+
+
+def _line_limit() -> int:
+    from pynescript.ast.linter import MAX_LINE_LENGTH
+
+    return MAX_LINE_LENGTH
+
+
+def _protected_lines(source: str) -> list[bool]:
+    """Mark lines that live inside a multi-line string or block comment."""
+    lines = source.split("\n")
+    flags = [False] * len(lines)
+    line = 0
+    i = 0
+    n = len(source)
+    in_block = False
+    block_start = 0
+    while i < n:
+        ch = source[i]
+        if in_block:
+            if source.startswith("*/", i):
+                if line > block_start:
+                    for k in range(block_start, min(line + 1, len(lines))):
+                        flags[k] = True
+                in_block = False
+                i += 2
+            else:
+                if ch == "\n":
+                    line += 1
+                i += 1
+            continue
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch in "\"'":
+            triple = source[i : i + 3]
+            if triple in ('"""', "'''"):
+                end = source.find(triple, i + 3)
+                if end < 0:
+                    for k in range(line, len(lines)):
+                        flags[k] = True
+                    break
+                end += 3
+                start_line = line
+                end_line = line + source.count("\n", i, end)
+                for k in range(start_line, min(end_line + 1, len(lines))):
+                    flags[k] = True
+                line = end_line
+                i = end
+                continue
+            quote = ch
+            j = i + 1
+            while j < n:
+                c = source[j]
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == quote:
+                    j += 1
+                    break
+                if c == "\n":
+                    break
+                j += 1
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            in_block = True
+            block_start = line
+            i += 2
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            end = source.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if ch == "#":
+            nxt = source[i + 1] if i + 1 < n else ""
+            if not nxt or nxt in " \t\f\r\n" or nxt not in _HEX_DIGITS:
+                end = source.find("\n", i)
+                i = n if end < 0 else end
+                continue
+        i += 1
+    if in_block:
+        for k in range(block_start, len(lines)):
+            flags[k] = True
+    return flags
+
+
+def _wrap_long_lines(text: str, tree: Any, limit: int) -> str:
+    """Wrap lines over *limit* at safe Pine continuation points.
+
+    A candidate wrap is kept only when the whole document still parses to the
+    same AST dump as *tree*; otherwise the line stays untouched (unbreakable
+    token/string) so formatting never trades a style warning for a syntax
+    error. Comments on long lines are wrapped into ``//`` lines or moved to
+    their own line when they do not fit beside the code.
+    """
+    if not text or limit <= 0:
+        return text
+    lines = text.split("\n")
+    if all(len(line.rstrip()) <= limit for line in lines):
+        return text
+    protected = _protected_lines(text)
     try:
-        return _splice_comments(source, formatted)
+        from pynescript.ast.helper import dump
+
+        baseline = dump(tree)
     except Exception:
-        return _safe_whitespace_format(source)
+        return text
+    current: list[tuple[str, bool]] = [
+        (line, protected[index] if index < len(protected) else False) for index, line in enumerate(lines)
+    ]
+    index = 0
+    while index < len(current):
+        line, is_protected = current[index]
+        if is_protected or len(line.rstrip()) <= limit:
+            index += 1
+            continue
+        replacement = _wrap_line(line, limit)
+        if replacement == [line.rstrip()]:
+            index += 1
+            continue
+        candidate_lines = (
+            [item[0] for item in current[:index]] + replacement + [item[0] for item in current[index + 1 :]]
+        )
+        if _same_ast("\n".join(candidate_lines), baseline):
+            current = current[:index] + [(item, False) for item in replacement] + current[index + 1 :]
+            index += len(replacement)
+        else:
+            index += 1
+    return "\n".join(item[0] for item in current)
+
+
+def _same_ast(text: str, baseline: str) -> bool:
+    try:
+        from pynescript.ast.helper import dump
+        from pynescript.ast.helper import parse
+
+        return dump(parse(text)) == baseline
+    except Exception:
+        return False
+
+
+def _wrap_line(line: str, limit: int) -> list[str]:
+    stripped_line = line.rstrip()
+    if len(stripped_line) <= limit:
+        return [stripped_line]
+    comment_at = _trailing_comment_start(stripped_line)
+    if comment_at is None:
+        return _wrap_code_line(stripped_line, limit)
+    code = stripped_line[:comment_at].rstrip()
+    comment = stripped_line[comment_at:].rstrip()
+    if not code.strip():
+        return _wrap_comment_line(stripped_line, limit)
+    wrapped_code = _wrap_code_line(code, limit)
+    if wrapped_code[-1] and len(wrapped_code[-1]) + 2 + len(comment) <= limit:
+        wrapped_code[-1] = f"{wrapped_code[-1]}  {comment}"
+        return wrapped_code
+    indent = line[: len(line) - len(line.lstrip(" \t"))]
+    comment_lines = _wrap_comment_line(f"{indent}{comment}", limit)
+    return comment_lines + wrapped_code
+
+
+def _trailing_comment_start(line: str) -> int | None:
+    """Index of a trailing ``//`` / ``#`` comment outside strings, if any."""
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            while i < n:
+                c = line[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            if line[i + 1] == "*":
+                end = line.find("*/", i + 2)
+                if end < 0:
+                    return i
+                i = end + 2
+                continue
+            if line[i + 1] == "/":
+                return i
+        if ch == "#":
+            nxt = line[i + 1] if i + 1 < n else ""
+            if not nxt or nxt in " \t\f\r\n" or nxt not in _HEX_DIGITS:
+                return i
+        i += 1
+    return None
+
+
+def _wrap_comment_line(line: str, limit: int) -> list[str]:
+    stripped = line.lstrip(" \t")
+    indent = line[: len(line) - len(stripped)]
+    for marker in ("//", "#"):
+        if not stripped.startswith(marker):
+            continue
+        body = stripped[len(marker) :]
+        if body.startswith(" "):
+            body = body[1:]
+        if body.lstrip().startswith("@"):
+            # Annotations (//@version, //@function …) are directives, not prose.
+            return [line.rstrip()]
+        words = body.split()
+        if not words:
+            return [line.rstrip()]
+        prefix = f"{indent}{marker} "
+        if len(prefix) >= limit:
+            return [line.rstrip()]
+        out: list[str] = []
+        current = prefix
+        for word in words:
+            if current == prefix:
+                current += word
+            elif len(current) + 1 + len(word) <= limit:
+                current += " " + word
+            else:
+                out.append(current.rstrip())
+                current = prefix + word
+        out.append(current.rstrip())
+        return out
+    # Block comments are left intact; they may carry formatting-sensitive text.
+    return [line.rstrip()]
+
+
+def _wrap_code_line(line: str, limit: int) -> list[str]:
+    stripped = line.rstrip()
+    if len(stripped) <= limit:
+        return [stripped]
+    indent = stripped[: len(stripped) - len(stripped.lstrip(" \t"))]
+    code = stripped[len(indent) :]
+    candidates = _break_candidates(code)
+    if not candidates:
+        return [stripped]
+    cont_indent = indent + "    "
+    out: list[str] = []
+    start = 0
+    first = True
+    guard = 0
+    while start < len(code) and guard < 2000:
+        guard += 1
+        while start < len(code) and code[start] in " \t":
+            start += 1
+        if start >= len(code):
+            break
+        prefix = indent if first else cont_indent
+        available = max(1, limit - len(prefix))
+        rest = code[start:].rstrip()
+        if len(rest) <= available:
+            out.append(prefix + rest)
+            break
+        chosen: int | None = None
+        for pos in candidates:
+            if pos <= start:
+                continue
+            segment = code[start:pos].rstrip()
+            if len(segment) <= available:
+                chosen = pos
+            else:
+                break
+        if chosen is None:
+            chosen = next((pos for pos in candidates if pos > start), None)
+            if chosen is None:
+                out.append(prefix + rest)
+                break
+        segment = code[start:chosen].rstrip()
+        out.append(prefix + segment)
+        start = chosen
+        first = False
+    return out or [stripped]
+
+
+def _break_candidates(code: str) -> list[int]:
+    """Positions after safe Pine line-continuation points in *code*."""
+    candidates: list[int] = []
+    i = 0
+    n = len(code)
+    prev = ""
+    operators = (":=", "=>", "==", "!=", "<=", ">=")
+    while i < n:
+        ch = code[i]
+        if ch in " \t":
+            i += 1
+            continue
+        if ch in "\"'":
+            triple = code[i : i + 3]
+            if triple in ('"""', "'''"):
+                end = code.find(triple, i + 3)
+                i = n if end < 0 else end + 3
+                prev = "str"
+                continue
+            quote = ch
+            j = i + 1
+            while j < n:
+                c = code[j]
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == quote:
+                    j += 1
+                    break
+                j += 1
+            i = j
+            prev = "str"
+            continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            end = code.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            prev = "comment"
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (code[j].isalnum() or code[j] == "_"):
+                j += 1
+            word = code[i:j]
+            if word in ("and", "or") and j < n:
+                candidates.append(j)
+            prev = word
+            i = j
+            continue
+        if ch.isdigit():
+            j = i + 1
+            while j < n and (code[j].isalnum() or code[j] in "._"):
+                j += 1
+            prev = "num"
+            i = j
+            continue
+        op = None
+        if i + 2 <= n and code[i : i + 2] in operators:
+            op = code[i : i + 2]
+        elif ch in "+-*/%<>=?:,([":
+            op = ch
+        if op is None:
+            prev = ch
+            i += 1
+            continue
+        end = i + len(op)
+        next_char = code[end] if end < n else ""
+        before = bool(code[:i].strip())
+        after = bool(code[end:].strip())
+        add = False
+        if op in (",", "?", "(", "["):
+            add = after
+            if op == "," and next_char and next_char in ")]}":
+                add = False
+        elif op in ("+", "*", "/", "%", "==", "!="):
+            add = before and after
+        elif op in ("<", "<=", ">", ">="):
+            # Only spaced comparisons; unspaced forms are type generics.
+            spaced = i > 0 and code[i - 1] in " \t" and (not next_char or next_char in " \t")
+            add = spaced and before and after
+        elif op == "-":
+            unary_context = prev in {
+                "",
+                "(",
+                "[",
+                ",",
+                "+",
+                "-",
+                "*",
+                "/",
+                "%",
+                "=",
+                "==",
+                "!=",
+                "<",
+                "<=",
+                ">",
+                ">=",
+                "?",
+                ":",
+                ":=",
+                "and",
+                "or",
+                "not",
+            }
+            add = not unary_context and before and after
+        elif op == ":":
+            add = before and after
+        if add:
+            candidates.append(end)
+        prev = op
+        i = end
+    return sorted(set(candidates))
 
 
 @dataclass
@@ -288,9 +691,35 @@ def _count_comment(text: str, needle: str) -> int:
 def _comments_preserved(source: str, formatted: str) -> bool:
     try:
         comments = [item.text.rstrip() for item in _lexemes(source) if item.comment]
+        formatted_comments = [item.text.rstrip() for item in _lexemes(formatted) if item.comment]
     except Exception:
         return False
-    return all(_count_comment(formatted, comment) >= _count_comment(source, comment) for comment in comments)
+    if all(_count_comment(formatted, comment) >= _count_comment(source, comment) for comment in comments):
+        return True
+    # Wrapping splits a long ``//`` comment across lines; compare normalized
+    # comment bodies so a split comment still counts as preserved.
+    formatted_norm = " ".join(body for body in (_normalize_comment(item) for item in formatted_comments) if body)
+    source_counts: dict[str, int] = {}
+    for comment in comments:
+        needle = _normalize_comment(comment)
+        if needle:
+            source_counts[needle] = source_counts.get(needle, 0) + 1
+    return all(formatted_norm.count(needle) >= count for needle, count in source_counts.items())
+
+
+def _normalize_comment(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("//"):
+        body = stripped[2:]
+    elif stripped.startswith("#"):
+        body = stripped[1:]
+    elif stripped.startswith("/*"):
+        body = stripped[2:]
+        if body.endswith("*/"):
+            body = body[:-2]
+    else:
+        body = stripped
+    return " ".join(body.split())
 
 
 def _splice_comments(source: str, formatted: str) -> str:
@@ -531,6 +960,8 @@ def _aligned_lines(source: str, formatted: str) -> tuple[list[str], list[str]] |
     formatted_lines = formatted.split("\n")
     if len(formatted_lines) == len(source_lines) - 1 and source_lines[-1] == "":
         formatted_lines.append("")
+    if source_lines and source_lines[-1] != "" and formatted_lines and formatted_lines[-1] == "":
+        formatted_lines = formatted_lines[:-1]
     if len(formatted_lines) != len(source_lines):
         return None
     return source_lines, formatted_lines

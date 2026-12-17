@@ -294,6 +294,16 @@ def create_quick_fix(
         )
         if not edits:
             return None
+        # Only offer the fix when formatting actually clears every C002
+        # (an unbreakable long string/token would leave the warning in place).
+        from pynescript.ast.linter import lint_script
+
+        try:
+            remaining = lint_script(edits[0].new_text)
+        except Exception:
+            return None
+        if any(item.code == "C002" for item in remaining):
+            return None
         return lsp.CodeAction(
             title="Format document",
             kind=lsp.CodeActionKind.QuickFix,

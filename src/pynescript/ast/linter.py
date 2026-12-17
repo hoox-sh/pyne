@@ -55,6 +55,9 @@ _VERSION_PRAGMA_RE = re.compile(r"(?m)^[ \t]*//\s*@version\s*=\s*(\d+)")
 _ASSIGN_OP_RE = re.compile(r"(?<![=!<>:])=(?!=|>)")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
+# Shared maximum line length for C002 and the LSP formatter's line wrapping.
+MAX_LINE_LENGTH = 120
+
 
 def _trailing_ident_span(s: str) -> tuple[int, int] | None:
     """ASCII identifier at the end of ``s``, or ``None``.
@@ -495,10 +498,10 @@ class PineLinter:
         """
         lines = source.split("\n")
         for i, line in enumerate(lines, 1):
-            if len(line.rstrip()) > 120:
+            if len(line.rstrip()) > MAX_LINE_LENGTH:
                 self._add_warning(
                     code="C002",
-                    message=f"Line exceeds 120 characters ({len(line.rstrip())})",
+                    message=f"Line exceeds {MAX_LINE_LENGTH} characters ({len(line.rstrip())})",
                     line=i,
                     column=0,
                     end_line=i,

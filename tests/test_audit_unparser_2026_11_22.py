@@ -224,7 +224,7 @@ def test_full_document_format_replaces_the_whole_buffer() -> None:
     assert len(edits) == 1
     edit = edits[0]
     applied = _apply_text_edit(source, edit.range, edit.new_text)
-    assert applied == '//@version=6\nindicator("T")\nlength = 14\nplot(close)'
+    assert applied == '//@version=6\nindicator("T")\nlength = 14\nplot(close)\n'
     assert edit.range.start.line == 0
     assert edit.range.start.character == 0
     assert "length = 14length=14" not in applied

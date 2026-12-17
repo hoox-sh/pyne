@@ -302,14 +302,63 @@ class TestFormattingSafety:
     def test_prose_comment_is_pretty_printed_in_place(self) -> None:
         source = '//@version=6\nindicator("T")\n// keep this comment\nx=1\n'
         text = _formatted(source)
-        assert text == '//@version=6\nindicator("T")\n// keep this comment\nx = 1'
+        assert text == '//@version=6\nindicator("T")\n// keep this comment\nx = 1\n'
         assert _formatted(text) == text
 
     def test_prose_comment_trims_trailing_whitespace(self) -> None:
         source = '//@version=6\nindicator("T")\n// keep this comment   \nx=1   \n'
         text = _formatted(source)
-        assert text == '//@version=6\nindicator("T")\n// keep this comment\nx = 1'
+        assert text == '//@version=6\nindicator("T")\n// keep this comment\nx = 1\n'
         assert _formatted(text) == text
+
+    def test_format_wraps_long_lines_and_clears_c002(self) -> None:
+        source = (
+            '//@version=6\nindicator("T")\n'
+            'plot(ta.sma(close, 14), title="This is a very very very very very very very very very very very long title line that needs wrapping", '
+            "color=color.red, linewidth=2)\n"
+        )
+        assert any(w.code == "C002" for w in lint_script(source))
+        text = _formatted(source)
+        assert not any(w.code == "C002" for w in lint_script(text))
+        assert max(len(line.rstrip()) for line in text.split("\n")) <= 120
+        assert _formatted(text) == text
+        # Semantics are preserved (AST equality ignoring comments).
+        from pynescript.ast.helper import dump
+
+        assert dump(parse(text)) == dump(parse(source))
+
+    def test_format_wraps_long_ternary_and_comment(self) -> None:
+        ternary = (
+            '//@version=6\nindicator("T")\n'
+            "x = close > open and high > low and volume > ta.sma(volume, 20) "
+            "? ta.sma(close, 14) + ta.ema(close, 21) + ta.wma(close, 34) "
+            ": ta.rsi(close, 14) - ta.atr(14) - ta.stdev(close, 20)\nplot(x)\n"
+        )
+        text = _formatted(ternary)
+        assert not any(w.code == "C002" for w in lint_script(text))
+        assert _formatted(text) == text
+
+        comment = '//@version=6\nindicator("T")\n// ' + ("word " * 40).rstrip() + "\nplot(close)\n"
+        wrapped_comment = _formatted(comment)
+        assert not any(w.code == "C002" for w in lint_script(wrapped_comment))
+        assert wrapped_comment.count("// ") >= 2
+        assert _formatted(wrapped_comment) == wrapped_comment
+
+    def test_format_keeps_unbreakable_long_string_unchanged(self) -> None:
+        long_title = "x" * 130
+        source = f'//@version=6\nindicator("T")\nplot(close, title="{long_title}")\n'
+        text = _formatted(source)
+        assert long_title in text
+        assert _formatted(text) == text
+        # The long string literal itself remains over 120 (documented exception).
+        assert any(w.code == "C002" for w in lint_script(text))
+
+    def test_format_adds_final_newline_for_c004(self) -> None:
+        source = '//@version=6\nindicator("T")\nx=1'
+        assert any(w.code == "C004" for w in lint_script(source))
+        text = _formatted(source)
+        assert text.endswith("\n")
+        assert not any(w.code == "C004" for w in lint_script(text))
 
     def test_trailing_block_and_hash_comments_round_trip(self) -> None:
         samples = [
@@ -602,6 +651,51 @@ z = keep(14)
         assert index.resolve("ratio").type_label == "const float"
         assert index.resolve("ok").type_label == "series float"
 
+    def test_var_bindings_are_series_qualified(self) -> None:
+        source = """//@version=6
+indicator("T")
+var float acc = 0.0
+varip int n = 0
+acc := close
+n := bar_index
+"""
+        index = build_symbol_index(parse(source), source)
+        assert index.resolve("acc").type_label == "series float"
+        assert index.resolve("n").type_label == "series int"
+        workspace = Workspace(style_diagnostics=False, semantic_diagnostics=True)
+        workspace.put_document("file:///var.pine", source)
+        diagnostics = workspace.get_all_diagnostics()["file:///var.pine"]
+        assert not [diag for diag in diagnostics if diag.code == "S003"]
+
+    def test_input_source_is_numeric_series_value(self) -> None:
+        source = """//@version=6
+indicator("T")
+src = input.source(close, "Source")
+var float acc = 0.0
+acc := src
+float point = src
+"""
+        index = build_symbol_index(parse(source), source)
+        assert index.resolve("src").type_label == "input float"
+        workspace = Workspace(style_diagnostics=False, semantic_diagnostics=True)
+        workspace.put_document("file:///input.pine", source)
+        diagnostics = workspace.get_all_diagnostics()["file:///input.pine"]
+        assert not [diag for diag in diagnostics if diag.code == "S003"]
+
+    def test_doc_prose_arrow_is_not_a_return_type(self) -> None:
+        source = """//@version=6
+indicator("T")
+var label tag = na
+if barstate.islast
+    tag := label.new(bar_index, high, "Label")
+"""
+        index = build_symbol_index(parse(source), source)
+        assert index.resolve("tag").type_label == "series label"
+        workspace = Workspace(style_diagnostics=False, semantic_diagnostics=True)
+        workspace.put_document("file:///label.pine", source)
+        diagnostics = workspace.get_all_diagnostics()["file:///label.pine"]
+        assert not [diag for diag in diagnostics if diag.code == "S003"]
+
     def test_diagnostics_for_weak_qualifier_and_bare_na(self) -> None:
         workspace = Workspace(style_diagnostics=False, semantic_diagnostics=True)
         workspace.put_document("file:///qual.pine", _QUALIFIER_SOURCE)
@@ -732,13 +826,22 @@ class TestQuickFixes:
         assert _apply_action(source, action) == '//@version=6\nindicator("T")\ny = 1 != 0 ? 2 : 3\n'
 
     def test_c002_format_keeps_prose_comments(self) -> None:
-        long_title = "x" * 130
-        source = f'//@version=6\nindicator("T")   \n// keep this comment\nplot(close, title="{long_title}")   \n'
+        source = (
+            '//@version=6\nindicator("T")   \n// keep this comment\n'
+            'plot(close, title="t", color=color.red, linewidth=2, style=plot.style_line, trackprice=true, histbase=0.0, display=display.none)   \n'
+        )
         action = next(action for action in _actions_for(source) if action.title == "Format document")
         text = _apply_action(source, action)
         assert "// keep this comment" in text
         assert 'indicator("T")\n' in text
-        assert f'title="{long_title}"' in text
+        assert "plot(" in text
+        assert not any(w.code == "C002" for w in lint_script(text))
+
+    def test_c002_format_not_offered_when_c002_remains(self) -> None:
+        long_title = "x" * 130
+        source = f'//@version=6\nindicator("T")\nplot(close, title="{long_title}")\n'
+        actions = _actions_for(source)
+        assert not any(action.title == "Format document" for action in actions)
 
 
 # ---------------------------------------------------------------------------
