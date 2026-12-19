@@ -33,6 +33,20 @@ def _bars10():
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("PYNE_DATA_DIR", str(tmp_path / "data"))
 
+    class _OfflineExchange:
+        def fetch_ohlcv(self, *args, **kwargs):
+            return []
+
+    # Bars in these tests are years old relative to the wall clock, which the
+    # stale-feed refresh treats as "fetch from the venue"; keep tests offline.
+    from backend.api import data_series as _data_api
+    from backend.api import datafeed as _datafeed_mod
+
+    monkeypatch.setattr(_datafeed_mod, "_make_provider", lambda *a, **k: _OfflineExchange())
+    _data_api._reset_walk_cache_for_tests()
+    yield
+    _data_api._reset_walk_cache_for_tests()
+
 
 def _provide(bars):
     from backend.datastore import series as series_store

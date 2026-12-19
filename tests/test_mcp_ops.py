@@ -354,8 +354,21 @@ def test_call_axb1_only_filter_and_alias() -> None:
     assert out["vectors_passed"] == 1
 
 
+def _stub_provider(monkeypatch) -> None:
+    """Keep ensure_live_session offline: stale bars trigger a backfill fetch."""
+
+    class _OfflineExchange:
+        def fetch_ohlcv(self, *args, **kwargs):
+            return []
+
+    from backend.api import datafeed as _datafeed_mod
+
+    monkeypatch.setattr(_datafeed_mod, "_make_provider", lambda *a, **k: _OfflineExchange())
+
+
 def test_call_sessions_inspects_pool_and_flags_zombie(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PYNE_DATA_DIR", str(tmp_path / "data"))
+    _stub_provider(monkeypatch)
     from backend.api.live_ensure import ensure_live_session
     from backend.datastore import series as series_store
 
@@ -407,6 +420,7 @@ def test_call_sessions_sees_journaled_nonresident(tmp_path, monkeypatch) -> None
     monkeypatch.setenv("PYNE_DATA_DIR", str(tmp_path / "data"))
     db_path = str(tmp_path / "sessions.db")
     monkeypatch.setenv("PYNE_SESSION_DB", db_path)
+    _stub_provider(monkeypatch)
     from backend.api.live_ensure import ensure_live_session
     from backend.datastore import series as series_store
     from backend.middleware.sessions import SESSIONS
