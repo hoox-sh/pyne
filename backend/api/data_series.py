@@ -31,6 +31,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import threading
 import time
 
@@ -78,8 +79,108 @@ _GAP_GIVE_UP = 3
 # to block that hole forever (the key is the hole start), so a series could sit
 # with missing minutes until an unrelated full fetch happened to cover it.
 _GAP_RETRY_S = 300.0
+# When on, every feed a caller asks for is remembered in a persistent registry
+# (``requested_feeds`` in the series store) and a request that matches a stale
+# or gap-riddled stored feed closes the gap before bars are served. Default
+# on; set ``PYNE_PERSIST_FEEDS=0`` to restore the old forget-after-request
+# behaviour.
+_FEED_BACKFILL_MAX_PAGES_ENV = "PYNE_FEED_BACKFILL_MAX_PAGES"
+_FEED_BACKFILL_MAX_PAGES_DEFAULT = 50
+
 # key → (hole start, consecutive failures, monotonic time of the last failure)
 _gap_failures: dict[str, tuple[int, int, float]] = {}
+
+
+def persist_feeds_enabled() -> bool:
+    """Whether requested feeds are persisted and stale gaps are closed (default on)."""
+    return os.environ.get("PYNE_PERSIST_FEEDS", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def backfill_max_pages() -> int:
+    """Max 2500-bar pages closed per on-request backfill (``PYNE_FEED_BACKFILL_MAX_PAGES``)."""
+    raw = os.environ.get(_FEED_BACKFILL_MAX_PAGES_ENV, "").strip()
+    if not raw:
+        return _FEED_BACKFILL_MAX_PAGES_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        return _FEED_BACKFILL_MAX_PAGES_DEFAULT
+    return max(1, value)
+
+
+def record_feed_request(key: SeriesKey) -> None:
+    """Persist *key* in the requested-feeds registry. Never raises."""
+    if not persist_feeds_enabled():
+        return
+    try:
+        series_store.get_store().record_feed_request(key)
+    except Exception:  # the registry must never break a data request
+        logger.warning("failed to record requested feed %s", key.text, exc_info=True)
+
+
+def feed_window_stale(status: dict[str, Any], history_bars: int, interval_s: int, now_s: int) -> bool:
+    """True when the stored tip is older than the requested window.
+
+    A feed last updated two months ago does not overlap a request for the most
+    recent ``history_bars`` bars — the stored bars are useless for this request,
+    so the caller should refetch/backfill instead of serving them as-is.
+    """
+    newest = status.get("newest")
+    if newest is None:
+        return False
+    return int(now_s) - int(newest) > max(1, int(history_bars)) * int(interval_s)
+
+
+def close_feed_gap(
+    key: SeriesKey,
+    provider: Any | None = None,
+    *,
+    max_pages: int | None = None,
+    now_s: int | None = None,
+) -> int:
+    """Close internal holes of a stored series, oldest-widest first.
+
+    Bounded by ``PYNE_FEED_BACKFILL_MAX_PAGES`` (or *max_pages*). Returns the
+    number of pages written; 0 when the series is continuous.
+    """
+    store = series_store.get_store()
+    if not store.holes(key, key.interval_seconds, limit=1):
+        return 0
+    pages = backfill_max_pages() if max_pages is None else max(1, int(max_pages))
+    return heal_series_gaps(key, max_pages=pages, now_s=now_s, provider=provider)
+
+
+def refresh_feed_if_stale(key: SeriesKey, history_bars: int) -> bool:
+    """Refetch + gap-close when the stored feed no longer covers the request.
+
+    A feed whose newest bar is older than ``history_bars`` intervals — or that
+    has internal holes — is refreshed from the venue. Returns True when a
+    refresh ran. Never raises: a venue failure leaves the stored data in
+    place and returns False (best effort, like the tick path).
+    """
+    if not persist_feeds_enabled():
+        return False
+    store = series_store.get_store()
+    try:
+        status = store.status(key)
+    except Exception:
+        return False
+    now_s = series_store.now_seconds()
+    stale = feed_window_stale(status, history_bars, key.interval_seconds, now_s)
+    if not stale:
+        try:
+            stale = bool(store.holes(key, key.interval_seconds, limit=1))
+        except Exception:
+            stale = False
+    if not stale:
+        return False
+    try:
+        fetch_history(key, history_bars)
+    except Exception:
+        logger.warning("stale-feed refresh failed for %s", key.text, exc_info=True)
+        return False
+    return True
+
 
 # Short-lived reuse of the upstream tick walk, per series. AXIS ticks one
 # session per script instance (chart + N indicators) against the same series
@@ -362,7 +463,15 @@ def _fetch_history_external(key: SeriesKey) -> dict[str, Any]:
 
 
 def fetch_history(key: SeriesKey, history_bars: int) -> dict[str, Any]:
-    """Fetch the newest ``history_bars`` bars for *key* and persist them."""
+    """Fetch the newest ``history_bars`` bars for *key* and persist them.
+
+    When ``PYNE_PERSIST_FEEDS`` is on (the default), internal holes the fetch
+    leaves behind — e.g. bars stored two months ago plus a fresh window — are
+    closed afterwards (bounded by ``PYNE_FEED_BACKFILL_MAX_PAGES``), so a
+    request for a stale feed yields a continuous series instead of a recent
+    island on top of old data. Callers that handle HTTP requests are
+    responsible for recording the request in the feeds registry.
+    """
     from backend.data import external_feed
 
     if external_feed.enabled():
@@ -382,7 +491,13 @@ def fetch_history(key: SeriesKey, history_bars: int) -> dict[str, Any]:
         candles = _collect_or_raise(provider, key, since_ms=since_ms, now_ms=now_ms, max_bars=history_bars)
         window = candles[-history_bars:]
         status = store.provide(key, window, source=SOURCE_FETCH)
-    return {"fetched": len(window), **status}
+    backfilled = 0
+    if persist_feeds_enabled():
+        try:
+            backfilled = close_feed_gap(key, provider, now_s=series_store.now_seconds())
+        except Exception:  # a failed backfill must not fail the fetch
+            logger.warning("feed backfill failed for %s", key.text, exc_info=True)
+    return {"fetched": len(window), **status, "backfilled": backfilled}
 
 
 def _gap_blocked(key_text: str, start: int) -> bool:
@@ -675,6 +790,7 @@ def series_provide():
     if err is not None:
         return err
     key = _key_from_body(validated)
+    record_feed_request(key)
     bars = validated["bars"]
     if len(bars) > series_store.MAX_PROVIDE_BARS:
         return jsonify(
@@ -705,6 +821,7 @@ def series_fetch():
     if err is not None:
         return err
     key = _key_from_body(validated)
+    record_feed_request(key)
     history = series_store.check_history_bars(validated["history_bars"])
     result = fetch_history(key, history)
     return jsonify(
@@ -715,5 +832,6 @@ def series_fetch():
             "count": result["count"],
             "oldest": result["oldest"],
             "newest": result["newest"],
+            "backfilled": result.get("backfilled", 0),
         }
     ), 200

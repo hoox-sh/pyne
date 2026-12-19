@@ -7,7 +7,7 @@ tags: [code, tests]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-12-10T23:07:49Z
+  at: 2026-12-19T23:41:15Z
 sources:
   - id: tree
     resource: "tests"
@@ -104,6 +104,7 @@ okf_lock: generated
 - `test_expr_parity_r8.py` — TestElementwiseSoftConcat, TestPeriodOrNone, TestRuntimeIfBlock, TestRuntimePeriodOrNone, TestRuntimeSoftConcatAndNaArith, TestRuntimeSwitchNa, TestRuntimeUtilityBare, TestSwitchCaseMatchHelper
 - `test_external_feed.py` — FakeResponse, FakeStore, delta_frame, make_bar, test_apply_delta_appends_newer_bars, test_apply_delta_duplicate_seq_is_noop, test_apply_delta_overwrites_forming_tip, test_apply_delta_rejects_length_mismatch, test_apply_delta_rejects_non_increasing_times, test_apply_delta_rejects_older_than_tip, test_apply_delta_rejects_rewrite_of_closed_tip, test_apply_delta_seq_gap_requires_resync
 - `test_feed_manager.py` — test_apply_feed_candles_advances_session_without_walk, test_datafeed_error_falls_back_to_poll, test_dispatch_fans_out_and_isolates_failures, test_fan_in_refreshes_when_membership_changes, test_fan_in_used_when_supported, test_normalize_candles_sorts_dedups_and_converts, test_per_series_fallback_without_fan_in, test_split_key
+- `test_feed_registry.py` — FakeExchange, TestEnsureRefreshesStaleFeed, TestGapCloseOnFetch, TestHealerCoversRequestedFeeds, TestRegistry, bar, candle, exchange, store
 - `test_first_party_ta_goldens.py` — bars, make_ohlcv, series_allclose, test_atr_wilder_dual_host, test_fixture_files_shipped, test_inline_atr_compile_object_mode_ok, test_keltner_dual_host, test_supertrend_dual_host, test_supertrend_dual_host_factor_period, test_supertrend_formula_after_atr_warmup, test_supertrend_interpret_compile_inc_numba
 - `test_for_loop_syntax.py` — test_comma_chained_for_structure, test_orderbook_style_typed_for, test_series_typed_for_iterator, test_switch_default_only_arm, test_switch_multi_value_arm, test_typed_for_in_iterator, test_typed_for_to_iterator
 - `test_free_limits.py` — client, test_free_data_source_allowlist, test_free_slot_and_rate_noop_when_limits_off, test_free_tier_limits_disabled_by_default, test_free_tier_limits_opt_in_truthy, test_health_reports_free_tier_limits_flag, test_json_key_store_concurrent_save_stays_valid_json, test_json_key_store_is_hash_only, test_json_key_store_migrates_legacy_raw_keys, test_json_key_store_reload_verifies_persisted_key, test_json_key_store_skips_orphaned_sha256_records, test_run_batch_rejects_ssrf_webhook

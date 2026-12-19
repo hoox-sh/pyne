@@ -1017,6 +1017,7 @@ def get_stats():
     - ``datafeed`` / ``provider`` — CCXT realtime + historical fetches
     - ``compile_cache`` — live engine cache sizes (same source as /health)
     - ``gap_healer`` — background series-hole sweep (armed / sweeps / filled)
+    - ``feeds`` — requested-feeds registry (persist flag + tracked feed count)
     - ``debug`` — current ``PYNE_DEBUG`` configuration
     """
     from backend.logging_setup import debug_report
@@ -1037,6 +1038,7 @@ def get_stats():
             "compile_cache": _compile_cache_snapshot(),
             "sessions": _sessions_snapshot(),
             "gap_healer": _gap_healer_snapshot(),
+            "feeds": _feeds_snapshot(),
             "notes": "in-process counters; reset on worker restart",
         }
     )
@@ -1048,6 +1050,17 @@ def _gap_healer_snapshot() -> dict[str, Any]:
         from backend.api.gap_healer import stats
 
         return stats()
+    except Exception:  # /stats must stay up
+        return {}
+
+
+def _feeds_snapshot() -> dict[str, Any]:
+    """Requested-feeds registry state (enabled flag + tracked feed count)."""
+    try:
+        from backend.api.data_series import persist_feeds_enabled
+        from backend.datastore import series as series_store
+
+        return {"persist": persist_feeds_enabled(), "requested": series_store.get_store().requested_feed_count()}
     except Exception:  # /stats must stay up
         return {}
 
@@ -1794,9 +1807,18 @@ def create_data_session_route():
     if refused is not None:
         return jsonify(refused[0]), refused[1]
 
+    from backend.api import data_series as _data_series
+
+    _data_series.record_feed_request(key)
     store = series_store.get_store()
     status = store.status(key)
     have = int(status["count"])
+    if have >= history:
+        # Feed exists but may be stale (last written far outside the requested
+        # window): refresh + close the gap before serving the window.
+        _data_series.refresh_feed_if_stale(key, history)
+        status = store.status(key)
+        have = int(status["count"])
     if have < history:
         return jsonify({"status": "miss", "code": "DATA_MISS", "key": key.text, "have": have, "need": history}), 409
     bars = store.window(key, history)

@@ -43,6 +43,9 @@ Env knobs:
 - ``PYNE_GAP_HEAL_MAX_SERIES`` series per sweep (default 4).
 - ``PYNE_GAP_HEAL_MAX_PAGES`` pages per series per sweep (default 1).
 - ``PYNE_GAP_ACTIVE_S`` only heal series written in this window (default 900).
+- Feeds in the requested-feeds registry (``PYNE_PERSIST_FEEDS``, default on)
+  are healed even when dormant; recently written series take priority and the
+  per-sweep cap still applies.
 """
 
 from __future__ import annotations
@@ -134,6 +137,18 @@ def sweep_once(now_s: int | None = None) -> dict[str, Any]:
     except Exception as exc:  # a store failure must not kill the thread
         logger.warning("gap healer: store unavailable: %s", exc)
         return report
+    if data_series.persist_feeds_enabled():
+        # Feeds a client asked for at some point but that have gone quiet:
+        # keep them on the heal list instead of dropping them from every
+        # retention window. Bounded by the same per-sweep cap.
+        try:
+            seen = {k.text for k in keys}
+            for key in store.requested_feeds(limit=max_series):
+                if key.text not in seen:
+                    seen.add(key.text)
+                    keys.append(key)
+        except Exception as exc:
+            logger.warning("gap healer: requested-feed registry unavailable: %s", exc)
     try:
         from backend.data import external_feed
     except Exception:  # pragma: no cover - defensive

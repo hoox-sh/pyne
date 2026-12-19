@@ -100,6 +100,16 @@ CREATE TABLE IF NOT EXISTS bars (
     volume REAL NOT NULL,
     PRIMARY KEY (key, time)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS requested_feeds (
+    key                TEXT PRIMARY KEY,
+    exchange           TEXT NOT NULL,
+    market             TEXT NOT NULL,
+    symbol             TEXT NOT NULL,
+    interval           TEXT NOT NULL,
+    first_requested_at INTEGER NOT NULL,
+    last_requested_at  INTEGER NOT NULL,
+    request_count      INTEGER NOT NULL DEFAULT 1
+);
 """
 
 _UPSERT_BAR = """
@@ -329,7 +339,7 @@ class SeriesStore:
         return {"added": len(rows) - updated, "updated": updated, **state}
 
     def purge(self, key: SeriesKey) -> dict[str, Any]:
-        """Drop every stored bar of one series (and its metadata row).
+        """Drop every stored bar of one series (its metadata row and registry entry).
 
         The store is the engine's cache of the venue's OHLCV — a client that
         wants a clean slate (a dataset flush) drops the series it owns and
@@ -343,6 +353,8 @@ class SeriesStore:
                 count = int(conn.execute("SELECT COUNT(*) FROM bars WHERE key = ?", (key.text,)).fetchone()[0])
                 conn.execute("DELETE FROM bars WHERE key = ?", (key.text,))
                 conn.execute("DELETE FROM series WHERE key = ?", (key.text,))
+                # A purge is an explicit request to forget the feed, registry included.
+                conn.execute("DELETE FROM requested_feeds WHERE key = ?", (key.text,))
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -445,6 +457,45 @@ class SeriesStore:
                 (int(updated_since), int(limit)),
             ).fetchall()
         return [SeriesKey(exchange=ex, market=mkt, symbol=sym, interval=iv) for ex, mkt, sym, iv in rows]
+
+    def record_feed_request(self, key: SeriesKey, now: int | None = None) -> None:
+        """Upsert *key* into the requested-feeds registry.
+
+        The registry remembers every feed a caller ever asked for, so a stale
+        feed can be found and gap-filled again instead of being dropped from
+        every retention window. Cheap upsert; safe to call per request.
+        """
+        ts = now_seconds() if now is None else int(now)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO requested_feeds (key, exchange, market, symbol, interval,
+                                             first_requested_at, last_requested_at, request_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT(key) DO UPDATE SET
+                    last_requested_at = excluded.last_requested_at,
+                    request_count = requested_feeds.request_count + 1
+                """,
+                (key.text, key.exchange, key.market, key.symbol, key.interval, ts, ts),
+            )
+
+    def requested_feeds(self, limit: int = 100) -> list[SeriesKey]:
+        """Registered feeds, most recently requested first."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT exchange, market, symbol, interval FROM requested_feeds "
+                "ORDER BY last_requested_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [SeriesKey(exchange=ex, market=mkt, symbol=sym, interval=iv) for ex, mkt, sym, iv in rows]
+
+    def requested_feed_count(self) -> int:
+        """Number of distinct feeds in the registry."""
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM requested_feeds").fetchone()
+        return int(row[0]) if row else 0
 
     def _existing_times(self, key_text: str, times: list[int]) -> set[int]:
         found: set[int] = set()

@@ -7,7 +7,7 @@ tags: [api, backend, code]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-13T13:46:36Z
+  at: 2026-12-19T23:41:15Z
 sources:
   - id: tree
     resource: "backend/api"
@@ -19,7 +19,7 @@ okf_lock: generated
 # Files
 
 - `__init__.py`
-- `data_series.py` — collect_candles, data_error_response, fetch_history, heal_series_gaps, provider_for, series_bars, series_fetch, series_provide, series_purge, series_status, sync_data_session
+- `data_series.py` — backfill_max_pages, close_feed_gap, collect_candles, data_error_response, feed_window_stale, fetch_history, heal_series_gaps, persist_feeds_enabled, provider_for, record_feed_request, refresh_feed_if_stale, series_bars
 - `datafeed.py` — bind_session, fetch_markets, fetch_ohlcv, gateway_health, register_watch_route, run_watch_producer, unbind_session, watch_rest_poll
 - `feed_manager.py` — ExchangeFeed, FeedManager, apply_feed_candles, get_feed_manager, normalize_candles, now_seconds
 - `gap_healer.py` — enabled, start_gap_healer, stats, sweep_once

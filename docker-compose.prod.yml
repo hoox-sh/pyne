@@ -81,6 +81,9 @@ services:
       PYNE_FEED_API_KEY: ${PYNE_FEED_API_KEY:-}
       PYNE_FEED_POLL_S: ${PYNE_FEED_POLL_S:-1.0}
       PYNE_FEED_PROVIDE_LIMIT: ${PYNE_FEED_PROVIDE_LIMIT:-1000}
+      # Persist requested feeds + close stale gaps on request. Default on.
+      PYNE_PERSIST_FEEDS: ${PYNE_PERSIST_FEEDS:-1}
+      PYNE_FEED_BACKFILL_MAX_PAGES: ${PYNE_FEED_BACKFILL_MAX_PAGES:-50}
       # AXB1 binary frames for /ws/live. Default off; enable on hosted AXIS
       # deployments that negotiate axb1-full. Self-hosters can leave unset.
       PYNE_AXB1_ENABLED: ${PYNE_AXB1_ENABLED:-0}

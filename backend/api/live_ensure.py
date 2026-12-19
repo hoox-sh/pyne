@@ -143,8 +143,15 @@ def ensure_live_session(
     if kind == "script" and not script:
         return {"outcome": "error", "code": "NO_SCRIPT", "message": "Script subscriptions need a script."}
 
+    data_series.record_feed_request(key)
     store = series_store.get_store()
     have = int(store.status(key)["count"])
+    if have >= history:
+        # A feed last written far outside the requested window (e.g. two
+        # months ago) satisfies the count check but not the request:
+        # refresh it and close the gap before serving.
+        data_series.refresh_feed_if_stale(key, history)
+        have = int(store.status(key)["count"])
     if have < history:
         try:
             data_series.fetch_history(key, history)
