@@ -218,7 +218,14 @@ def dclient(tmp_path, monkeypatch):
 def dexchange(monkeypatch) -> DFakeExchange:
     fake = DFakeExchange()
     monkeypatch.setattr(datafeed_mod, "_make_provider", lambda _exchange, _credentials=None, _market="spot": fake)
-    return fake
+    # The walk cache is process-global and shared per series key; drop it (and
+    # the provider cache) so a walk cached by an earlier test cannot leak into
+    # the tick assertions here (TICK_WALK_REUSE_S reuse window).
+    from backend.api import data_series as _data_api
+
+    _data_api._reset_walk_cache_for_tests()
+    yield fake
+    _data_api._reset_walk_cache_for_tests()
 
 
 class TestDataSessionRestart:
