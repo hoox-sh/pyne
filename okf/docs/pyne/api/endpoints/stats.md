@@ -7,7 +7,7 @@ tags: [api, doc, docs, pyne]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-13T13:46:36Z
+  at: 2026-12-20T10:20:25Z
 sources:
   - id: tree
     resource: "docs/pyne/api/endpoints/stats.mdx"
@@ -25,6 +25,7 @@ Repo path `docs/pyne/api/endpoints/stats.mdx`.
 - Abstract
 - Interface surface
   - Three metric kinds
+  - Standalone sections
   - What is tracked
 - Relationship to other surfaces
 - Cardinality

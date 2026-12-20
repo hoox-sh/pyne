@@ -1,5 +1,5 @@
 AXIS CONSOLIDATED DOCUMENTATION — LLM CONTEXT PACK
-Generated: 2026-11-13
+Generated: 2026-12-20
 Source: github.com/hoox-sh/axis/docs
 Public: https://hoox.sh/axis/docs
 Repository: https://github.com/hoox-sh/axis
@@ -45,6 +45,7 @@ Index
 | ADR-016 | Provider-locked market data; CCXT on the server |
 | ADR-017 | Narrow bar plane (barPlane) separate from store.bars |
 | ADR-018 | Off-thread engine JSON parse + typed result contract |
+| ADR-019 | Shared engine-owned market data plane |
 ---
 ADR-001: Pluggable unified registry
 Context
@@ -78,6 +79,8 @@ Consequences
 Legacy files retained for smoke/static tests only (LEGACY.md).
 Icons via lucide-solid.
 Deploy artifact is Vite dist/, not repo-root static tree.
+Solid 2.0 runtime: JSX types come from the split @solidjs/web renderer, and store/reactive primitives from solid-js (there is no solid-js/store entry point).
+One temporary bridge keeps 1.x call sites working while they migrate: src/store/legacy-setter.ts (synchronous path setter; new code uses the draft setter). The 1.x resource bridge is gone: async work uses async memos with loadingValue / isPending / refresh.
 ---
 ADR-004: Built-in engines
 Context
@@ -349,7 +352,7 @@ ADR-001, ADR-009
 ---
 ADR-017: Narrow bar plane
 Context
-AppState.bars is a single Solid store array. A live tick that replaces or mutates store.bars notifies every createEffect / createMemo that read store.bars or store.bars.length — document title, status bar, quote card, volume profile, ChartHost overlays, even when they only need the forming tip. Phase 1 of the Q4 2026 perf audit measured that as the dominant reactivity cost on the live path.
+AppState.bars is a single Solid store array. A live tick that replaces or mutates store.bars notifies every createEffect / createMemo that read store.bars or store.bars.length — document title, status bar, quote card, volume profile, ChartHost overlays, even when they only need the forming tip. Phase 1 of the Q4 2026 perf audit (internal: .openorchestrate/proof/perf-audit-2026-11.mdx) measured that as the dominant reactivity cost on the live path.
 Keeping one giant array as both the engine input and the UI subscription surface cannot stay under an 8 ms tick→paint budget at 5k–50k bars.
 Decision
 Introduce a narrow bar plane at src/stores/bars.ts (barPlane) with four independent fields:
@@ -384,7 +387,7 @@ Key files
 | src/app.tsx, src/ui/StatusBar.tsx, src/ui/Topbar.tsx | migrated readers |
 | src/indicators/run-cache.ts | cache key includes barsGen + length |
 Related docs
-Performance audit — Phase 1 notes
+Q4 2026 performance audit, Phase 1 notes (internal: .openorchestrate/proof/perf-audit-2026-11.mdx)
 State namespaces
 ADR-011
 ---
@@ -420,11 +423,22 @@ Key files
 | src/engines/json-parse-worker.ts | Off-thread JSON.parse after sanitize |
 | src/indicators/run-helpers.ts | normalizeEngineResult / NormalizedRunResult |
 | src/indicators/run-cache.ts | Bounded memo of non-live runs |
-| src/engines/catalog.ts, live-sessions.ts, engine-ws.ts, batch.ts` | Call sites |
+| src/engines/catalog.ts, live-sessions.ts, engine-ws.ts, batch.ts | Call sites |
 Related docs
-Performance audit — Phase 3 notes
+Q4 2026 performance audit, Phase 3 notes (internal: .openorchestrate/proof/perf-audit-2026-11.mdx)
 Evaluation
 ADR-002, ADR-004
+---
+ADR-019: Shared engine-owned feed
+Context
+AXIS and the engine each pulled bars for the same chart: AXIS fetched from the venue for its chart, the engine re-fetched (or received an upload) for evaluation. Two fetches, two windows, two gap-fillers, and no way to keep N scripts and M charts on one instrument in sync without duplication.
+Decision
+One server-side feed per (venue, market, symbol, interval, adjustment, authScope). AXIS subscribes (subscribe{kind:'feed'}), gets one snapshot then deltas keyed by a monotonic seq; the client never uploads bars for a feed-bound chart. Multiple charts, scripts, and — when authScope is public — multiple users on the same deployment share one venue connection each. Scripts bind to the feed, not to the chart. Client falls back to the legacy fetch path only when axis.engine.feed=0.
+Consequences
+AXIS's DSM/expand/catch-up paths are bypassed for engine-fed charts; the engine is the only bar writer for those series.
+The client must honour seq (drop on gap, re-snapshot) — a bug there corrupts every subscriber, not just one chart.
+Venue entitlement becomes part of the feed key: public feeds shared, credentialed feeds scoped per user and never pooled.
+Full spec: docs/architecture/shared-data-plane.mdx`.
 ---
 ADR lifecycle
 New ADRs should:
@@ -537,7 +551,7 @@ Interface surface
 | Path | Implementation | Notes |
 | --- | --- | --- |
 | Engine server | src/engines/catalog.ts | Prefer WS ws(s)://{endpoint}/ws/run (preferWs default true), else POST {endpoint}/run?mode= with { script, data, mode, inputs?, profiler?, libraries? }. Modes interpret \| compile \| auto. Timeout scales with bar count (45–180s). Default endpoint http://localhost:5002. Live sessions (Pro API 0.6.9+, interpret only): genuine live ticks (EngineOpts.liveTick) go through src/engines/live-sessions.ts — POST /session, /tick (O(1)), /append (O(delta)) — with silent fallback to the full run on any miss. Only engaged for interpret runs: the configured mode must be interpret, or the backend must have reported interpret for the last full run of the same script (auto). Scripts whose inputs hold expanded input.source series stay on /run — a session freezes its inputs at create. |
-| Engine pyodide | same file | Self-hosted Pyodide 0.29.5 (/pyodide/v0.29.5/, Python 3.13), wheels /vendor/pynescript-0.6.29-py3-none-any.whl + antlr4_python3_runtime-4.13.2, runtime /pyodide/pynescript_runtime.py. Numba is not in Wasm; compile / auto is object-mode. Cold load ~20–30s. |
+| Engine pyodide | same file | Self-hosted Pyodide 0.29.5 (/pyodide/v0.29.5/, Python 3.13), wheels /vendor/pynescript-0.7.6-py3-none-any.whl + antlr4_python3_runtime-4.13.2, runtime /pyodide/pynescript_runtime.py. Numba is not in Wasm; compile / auto is object-mode. Cold load ~20–30s. |
 | AXIS Worker /api/run | worker/src/runtime.ts | PYODIDE_IN_WORKER=enabled scaffold; else proxy EXTERNAL_BACKEND/run; else 503 NO_BACKEND. Caps: 512 KiB script, 50k bars, 30 req/min/IP, 60s upstream. |
 | Engine pyne-worker | src/engines/catalog.ts | Built-in (builtIn: true). POST /run to the HOOX edge worker. Default origin https://pyne-worker.cryptolinx.workers.dev. Distinct from engine server and from the AXIS Worker (worker-axis). |
 | PyneTS | — | TypeScript library. PYNE docs. Not referenced in AXIS source. |
@@ -555,7 +569,7 @@ Invariants & edge cases
 1. AXIS ≠ engine (ADR-002). The shell never embeds a closed interpreter.
 2. AXIS ≠ execution. Strategy events on the Results panel are not HOOX orders. See AXIS and HOOX.
 3. No none stream plugin in src/streams/catalog.ts. Pausing live data is stopLive(), not a plugin id.
-4. The vendored wheel is pynescript-0.6.29-py3-none-any.whl, built from the sister pyne repo with scripts/sync-pyne-wheel.sh. That script also prints a warning if the hard-coded path in src/engines/catalog.ts drifts from the wheel filename — update it when the version changes.
+4. The vendored wheel is pynescript-0.7.6-py3-none-any.whl, built from the sister pyne repo with scripts/sync-pyne-wheel.sh. That script also prints a warning if the hard-coded path in src/engines/catalog.ts drifts from the wheel filename — update it when the version changes.
 5. CORS: Worker allows localhost, .hoox.sh, .pynescript.online, .axis.pages.dev (plus legacy .pynescript-axis.pages.dev) only.
 6. A live tick never changes evaluation semantics. Live sessions (src/engines/live-sessions.ts) always evaluate in interpret, so the O(delta) path engages only for a run the backend itself resolved to interpret (the client records the mode each full run reports), and a session freezes its inputs at create — scripts whose inputs hold expanded input.source series stay on POST /run. Any miss falls back to the full run, and a response that is not a /run-shaped result is a miss, never an empty success.
 Worked examples
@@ -667,7 +681,6 @@ Track map
 | --- | --- |
 | Overview | End-to-end data/control flow |
 | ADRs | ADR-001 … ADR-018 |
-| Perf audit | Q4 2026 performance & architecture plan |
 | Topologies | Dev, static, edge deploy shapes |
 | State namespaces | Keys, migration, hash, IDB |
 | Drawings and plot parity | User tools vs Pine plots/drawings vs PYNE export |
@@ -796,231 +809,182 @@ Topologies
 State namespaces
 AXIS store
 ---
-FILE: docs/architecture/perf-audit-2026-11.mdx
-Copyright (c) 2026 HOOX · AXIS · hoox-sh (jango_blockchained)
-This file is part of axis.
-axis is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-axis is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-You should have received a copy of the GNU Affero General Public License
-along with axis. If not, see .
-SPDX-License-Identifier: AGPL-3.0-only
----
-title: "Performance & architecture audit — Q4 2026"
-description: "Prioritized gap analysis for turning AXIS into a production-grade, super-snappy, modern charting application."
----
-Performance & architecture audit — Q4 2026
-1. Baseline health
-The repo is already in a strong performance culture:
-Type check passes (bun run typecheck clean).
-Unit + worker test suite passes: 4708 pass / 10 skip / 0 fail.
-lint finishes with zero errors (warnings only).
-A dedicated firehose bench exists under AXIS_BENCH=1 (tests/bench/).
-The v1 live chart path has explicit frame-budget guardrails (e2e/v1-chart.spec.ts, 50 ms panFrame ceiling).
-CHANGELOG.md shows recent O(n) fixes (pre-eval call scanning, bar append path no longer re-sanitizes clean bars, windowed merges are linear).
-The objective now is to move from "already good" to "absolutely world-class": sub-16 ms feedback, 60 FPS during live streaming + pan/zoom, and a UI/UX that feels like a premium commercial product.
-2. Architecture strengths to preserve
-1. Plugin boundary is respected. AXIS ≠ engine is enforced through src/plugins/, src/engines/, src/workers/. No Solid component imports PYNE directly.
-2. Live/paint split is explicit. src/chart/live-append.ts owns the only chart paint path from a live tick, with coalesced flushes and ranging-aware setData suppression.
-3. Data Source Manager is backgrounded. src/data/data-source-manager.ts does all network paging on detached async jobs; PAGE_YIELD_MS keeps a page from starving the event loop.
-4. Per-slot runtime is separated from global state. src/chart/chart-registry.ts keeps per-slot bars/gen in a dedicated store while managers/layers are imperative refs.
-5. Lazy UI loading. src/app.tsx splits heavy shells (StudioHost, EditorPane, CommandPalette, panels) with lazy().
-3. Top bottlenecks & weaknesses
-3.1 Reactivity surface too coarse
-Evidence: src/store/index.ts is 1,300+ lines and exports many mutation helpers. loadBars (src/store/index.ts:3252) uses batch() but still replaces store.bars with a fresh array, which notifies any component/effect that reads store.bars.
-Impact: App.tsx updates document.title on every bar update (bars effect, src/app.tsx:179), and ChartHost.tsx has ~15 createEffects that read global store paths. A live tick causes a chain of effect runs even when nothing visible changes.
-Severity: High.
-3.2 ChartHost is an effect-dense component
-Evidence: src/chart/ChartHost.tsx contains 11+ createEffects with untrack() fences. Several effects read store.chartDataGen/store.bars.length per live append to guard overlays/drawings/pins. Each effect re-evaluates independently.
-Impact: More effect scheduling means more microtasks, especially during streaming pan/zoom.
-Severity: High.
-3.3 Overlay updates are unconditional
-Evidence: Compare overlay effect (src/chart/ChartHost.tsx:529) calls applyCompareOverlay() whenever tracked compare state changes, even if the visible OHLC suffix is identical. On-chain overlay effect (src/chart/ChartHost.tsx:573) maps a full reactive array of points on every chartDataGen bump.
-Impact: Redundant full-series writes to LWC, GC pressure, possible frame drops.
-Severity: Medium-High.
-3.4 Live tick still propagates to non-visual store paths
-Evidence: appendBar (src/store/index.ts:3564) sets store.live.needsRerun and store.live.lastBarTime on every accepted tick. These paths are read by the live re-run scheduler and, transitively, by indicator state.
-Impact: Thrashing indicator state / re-run bookkeeping on every tick while eval is still running, causing unnecessary work.
-Severity: Medium.
-3.5 Engine response parsing is main-thread synchronous
-Evidence: src/engines/pro.ts, src/workers/pyodide-client.ts, and src/engine/ pass JSON back to the main thread and parse with JSON.parse. Large strategy/equity arrays block the main thread.
-Impact: A large backtest or deep indicator run can freeze the chart for 50–300 ms while the result is deserialized and applied.
-Severity: High.
-3.6 Memory pressure from long-lived transient objects
-Evidence: validateJobBars (src/data/data-source-manager.ts:195-229) still calls repairBars on the dataset when sorting is suspected. Array slices in applyCompareOverlay, applyOnchainOverlays and series-factory.ts allocate new objects on every effect run.
-Impact: Extra GC on long sessions / 50k+ datasets.
-Severity: Medium.
-3.7 UI theming and layout effects are not batched
-Evidence: src/ui/panels/DockColumn.tsx reads store.panelChrome in three separate memos (ids, width, bottomHeight) plus getHoverSlideExpandedMap(). src/chart/ChartHost.tsx:448 schedules a reflow effect on store.panelChrome and store.chartLayout.mode.
-Impact: A single panel resize may trigger multiple effect passes and reflow RAFs.
-Severity: Medium.
-3.8 Accessibility & polish gaps
-Evidence: Micro-interactions rely on ad-hoc inline Tailwind classes (e.g., src/ui/shortcuts/Feedback.tsx uses a hard-coded 1200 ms timeout and no prefers-reduced-motion). Many modal/panel components do not expose aria-labelledby routes. Focus traps are implemented per-component rather than through a single focus manager.
-Impact: Power users notice inconsistent feedback; keyboard/screen-reader users hit friction.
-Severity: Medium.
-4. Prioritized improvement plan
-Phase 0 — Measure first (week 1)
-1. Add runtime telemetry hooks:
-performance.mark around appendBar, setDataToChart, engine request/response, and JSON parse.
-Track effect-count per tick using a dev-only ProbeStore wrapper.
-Record panFrame / rAF budgets from the existing e2e harness.
-2. Create a profiling issue template and baseline dashboard entry.
-3. Establish decision rule: no Phase 1 change ships without a before/after measurement.
-Phase 1 — Reactive architecture (weeks 2–3)
-1. Decouple bars from the giant app store.
-Move the canonical OHLCV series and live-tip metadata out of store.bars into a dedicated, narrow signal/store (src/stores/bars.ts).
-Keep AppState as UI orchestration state only; derive any UI reads from the narrow store.
-2. Audit every store.bars reader.
-Replace createEffect(() => { const n = store.bars.length; ... }) with fine-grained derived signals (tip, lastPrice, dataGen).
-Throttle document.title updates to 250 ms or only on tip closure.
-3. Coalesce ChartHost effects.
-Merge overlay and drawing effects where possible; use a single createEffect with a discriminated notification object.
-Guard every chart write behind a deep-equality check for the visible data window.
-4. Batch store mutations.
-Wrap every public mutation helper in batch() where not already done.
-Eliminate dual writes to legacy flat flags + panelChrome in the same turn.
-Phase 2 — Rendering & data-plane performance (weeks 3–4)
-1. Incremental series updates.
-Make applyCompareOverlay, applyOnchainOverlays, and indicator apply paths compute a diff and only call series.update / setMarkers for changed data.
-Use typed arrays or shared flat buffers for large numeric series when calling into LWC.
-2. Ranging-aware overlay writes.
-Suppress overlay/marker full-rewrites while isRanging() is true, mirroring the candle slide logic.
-3. Lazy bar payloads.
-Reuse arrays between store and slot cache by slicing from the same immutable ring buffer; avoid unwrap() copies on each append.
-4. GC hygiene.
-Pool transient arrays in heavy paths (indicator apply preview, on-chain overlays) with size caps.
-Phase 3 — Engine boundary improvements (weeks 4–5)
-1. Main-thread deser offloading.
-For large responses, parse engine JSON in a Worker (src/workers/json-parse.worker.ts) or use streaming JSON.parse (async chunked parser) for result arrays > 100 KB.
-2. Typed-result contracts.
-Add engine result envelopes that separate metadata from numeric series, enabling transfer of typed arrays and reducing string overhead.
-3. Pyodide streaming.
-Evaluate whether TransformStream can push back partial line/mark results as they are produced, instead of one huge JSON string.
-4. Result caching.
-Cache indicator evaluation for unchanged (scriptId, barsGen, inputs); invalidate only when one of those changes.
-Phase 4 — UX / visual polish (weeks 5–6)
-1. Design system hardening.
-Ensure every color/spacing/radius uses the void Tailwind theme tokens in src/index.css (@theme); delete leftover hard-coded color literals.
-Add prefers-reduced-motion support globally; remove layout-property CSS transitions and rely on transform/opacity only.
-2. Focus & keyboard system.
-Introduce a central focus manager for modals/panels/drawers (src/ui/focus-trap.ts) and use it from Modal.tsx, StudioHost, AlertsPanel.
-Add visible focus rings that match the design tokens; audit focus order in the chart/workspace.
-3. Loading and feedback states.
-Unify skeletons/spinners under one component hierarchy.
-Improve shortcut feedback to respect reduced motion and debounce rapid chords.
-4. Mobile / responsive refinements.
-Verify bottom-sheet panel portals honor safe areas; reduce touch-target fragility on the toolbar.
-Phase 5 — Continuous quality gates (week 6+)
-1. Add a bun run perf:audit script that runs unit/e2e + records selected benchmark numbers.
-2. Add a CI gate that fails if AXIS_BENCH=1 firehose exceeds a budget.
-3. Document ADR for the new narrow bars store and result-streaming contracts.
-4. Keep CHANGELOG.md updated per checkpoint rule.
-5. Validation metrics
-| Metric | Current target | World-class target |
-| --- | --- | --- |
-| appendBar → paint latency (p99) | 90 |
-| Unit test pass rate | 100% | 100% with perf gates |
-6. Risks & mitigations
-| Risk | Mitigation |
-| --- | --- |
-| Splitting the store breaks persistence shape | Keep store.bars as a derived view for migration; persist canonical data through the narrow store only if needed |
-| Off-thread JSON parsing increases latency for small results | Only offload when payload > threshold (50–100 KB) |
-| Typed-array result contracts require backend changes | Gate behind feature flags; server-only first, Worker later |
-| Too many UI polish changes regress accessibility | Add a11y lint / Playwright a11y spec |
-7. Related files
-Store: src/store/index.ts, src/chart/chart-registry.ts
-Rendering: src/chart/ChartHost.tsx, src/chart/live-append.ts, src/chart/series-factory.ts, src/chart/manager-access.ts
-Data plane: src/data/data-source-manager.ts, src/data/merge-datasets.ts, src/data/dataset-validate.ts
-Engine boundary: src/engines/pro.ts, src/engine/router.ts, src/workers/pyodide-client.ts, src/workers/pyodide-protocol.ts
-UI shell: src/app.tsx, src/ui/panels/DockColumn.tsx, src/ui/shortcuts/Feedback.tsx, src/index.css
-Editor: src/editor/PyneEditor.tsx
-Tests/bench: tests/bench/, e2e/v1-chart.spec.ts
-8. Phase 0 / Phase 1 implementation notes
-Updated during the first pass — these items have landed on the development branch.
-Phase 0 — Instrumentation (landed)
-Added a tiny telemetry module at src/perf/telemetry.ts that wraps performance.mark / measure and only activates in dev/test builds.
-Placed marks/measures on the current dominant costs so future work has a before/after signal:
-src/store/index.ts: perfMark('axis:loadBars:setStore'), perfMark('axis:appendBar:store').
-src/chart/manager-access.ts: perfMeasureSync('axis:setDataToChart', …) around the full paint path.
-src/engines/json-sanitize.ts: perfMeasureSync('axis:parseEngineJson', …) around the shared engine response parser.
-Deviations from the plan: the dev-only ProbeStore wrapper and effect-count probe were deferred. The existing chart.lag/chart.bars MCP app capabilities already expose live latency data, so we are using those plus the new marks for initial profiling.
-Phase 1 — Narrow bar plane (landed)
-Created src/stores/bars.ts with four fine-grained accessors:
-bars — full visible window (readers can still subscribe to the whole array).
-tip — the forming/newest bar; updates independently of bars on every live tick.
-length — window size; only changes on grow/slide, not on every tick.
-gen — full-reload generation; bumped by loadBars/slot restores and rolling-window slides.
-Wired the plane from the existing authoritative paths:
-loadBars pushes the validated view into barPlane (with symbol/interval/exchange).
-appendBar pushes appends and slides into barPlane (bumpGen: true only for slides).
-restoreSlotBarsToActivePlane restores slot cache via barPlane.
-flushLiveFrame updates only barPlane.tip when a forming tick lands.
-Discovered and fixed a Solid-store proxy-link issue during the migration: when the same raw bar object was placed both in barPlane.bars and in barPlane.tip, and that object was also an element of store.bars, the two stores' proxies could interfere with the app store's closed mutation during index appends. The fix is to clone the plane's tip in setBarPlaneFull so the narrow plane never exposes the exact same object instance as both the tail of bars and the live tip.
-Migrated the highest-frequency UI readers from store.bars / store.bars.length to barPlane:
-Shell chrome: App.tsx (document title, rAF-throttled), StatusBar.tsx, Topbar.tsx.
-Float/overlay panels: PricePanel.tsx, DataViewPanel.tsx, QuotePanel.tsx, VolumeProfileOverlay.tsx, TimePanel.tsx.
-Extras/modals: CurrentPriceCard.tsx, BarReplayControls.tsx.
-store.bars remains the canonical source for engine evaluation, legacy components, and ChartHost's full paint path during this migration. Phase 2 will decide whether to move the paint path to the plane or to the slot cache.
-Tooling updates
-package.json now exposes bun check as the canonical typecheck command (root, worker, and CLI). The old bunx tsc --noEmit is retired for the standard alias.
-Fixed packages/cli/tsconfig.json where baseUrl now emits a TS5102 error; replaced it with "paths": { "": ["./"] } so typecheck:all passes cleanly.
-Validation after Phase 0/1
-bun run typecheck:all — clean (563 app + 29 worker + 39 CLI files).
-bun run lint — exits 0 (warnings remain; no errors).
-bun run test:unit — 4708 pass / 10 skip / 0 fail.
-Introduced zero new test failures; the only transient regression was the existing store-closed-on-new-bar.test.ts asserting closed mutation persistence, which exposed the proxy-link bug above and was fixed before commit.
-Phase 2 — Rendering & data-plane performance (landed)
-Bar-plane append no longer copies the whole window. Added a targeted setBarPlaneAppend(bar, index) path in src/stores/bars.ts used by appendBar for the common in-place append. The previous full-array setBarPlaneFull is still used for initial loads, slot restores, and rolling-window slides, plus a fallback when the plane length has drifted from store.bars (e.g. tests that write store.bars directly).
-setDataToChart skips duplicate volume writes. When the candle series paint is skipped because the bar window is unchanged (skipSeries), the volume series setData is now skipped too — it derives from the same bars.
-Compare overlay avoids identical setData. applyCompareOverlay (src/chart/compare-overlay.ts) now caches the last result from buildCompareSeriesData and short-circuits the LWC write when the built data is identical (which happens on unrelated chartDataGen/label-pref effect re-runs).
-On-chain scalar overlays avoid identical setData. applyOnchainOverlays (src/chart/onchain-overlay.ts) fingerprints each line's point array and skips series.setData when the fingerprint matches the last paint, while still re-applying visibility options.
-On-chain event markers avoid full rebuilds. applyOnchainEventMarkers (src/chart/onchain-events.ts) fingerprints the event set and skips the invisible host-series setData/marker-plugin rebuild when unchanged.
-Ranging-aware overlay suppression in ChartHost. Added a reactive isRanging signal in src/chart/ChartHost.tsx that polls PaneManager.isRanging() while mounted. The compare, on-chain scalar, and on-chain event effects now suppress full writes while the user is panning/zooming and flush the latest state once the gesture ends.
-Validation after Phase 2
-bun run typecheck:all — clean.
-bun run lint — exits 0.
-bun run test:unit — 4708 pass / 10 skip / 0 fail.
-Phase 3 — Engine-boundary performance (landed)
-Off-thread engine JSON parsing. Added parseEngineJsonAsync in src/engines/json-sanitize.ts and a dedicated src/engines/json-parse-worker.ts. Payloads above 256 KB are parsed in a module Worker using the same sanitizeNonFiniteJson logic, so main-thread blocking drops for large /run, /run/batch, and Pyodide result strings. Wired into:
-src/engines/live-sessions.ts (create/tick/append/status)
-src/engines/engine-ws.ts (inbound WebSocket frames)
-src/engines/catalog.ts (REST /run and Pyodide local path)
-src/engines/batch.ts (batch /run/batch envelope)
-Typed-result contract for Pyodide. The local Pyodide path now runs its result JSON through parseEngineJson and lifts it with normalizeEngineResult (src/indicators/run-helpers.ts) before returning, so REST/WS/Pyodide all present the same NormalizedRunResult shape to the apply pipeline.
-In-memory result cache keyed by (scriptId, barsGen, inputs). New src/indicators/run-cache.ts memoizes successful non-live runs using a stable fingerprint of engine id, script id/script source hash, resolved inputs, engine config, bar-plane generation, bar window length, and resolved library sources. It is bounded (16 entries, 30 s TTL), clones cached values on store and retrieve to protect apply-stage mutations, and is automatically disabled in test environments to avoid cross-test pollution. Wired into runScript in src/indicators/runner.ts.
-Pyodide streaming. True chunked/incremental result streaming is still outstanding; the immediate win is that the final large Pyodide JSON string now parses off the main thread. Streaming evaluation remains on the Phase 5 backlog.
-Validation after Phase 3
-bun run typecheck:all — clean.
-bun run lint — exits 0.
-bun run test:unit — 4708 pass / 10 skip / 0 fail.
-Phase 4 — UX / visual polish (landed)
-Motion + safe-area tokens. @theme now owns --ui-motion-duration-fast/base/slow and --ui-safe-top/bottom/left/right. Raw env(safe-area-inset-) call sites (mobile chrome, dialog sheets, FloatableShell phone geometry) read the tokens. Reduced motion collapses the duration tokens to 0.01ms on :root, html and globally shortens animation/transition duration so transitionend still fires.
-Drawing rail is compositor-only. .axis-draw-rail fades with opacity var(--ui-motion-duration-fast) instead of max-height / max-width. Hover-slide layout transitions (width / height / flex-basis / min-width) go through hoverSlideTransition() and are skipped when prefersReducedMotion() is true; CSS also sets transition: none on .axis-panel-hover-slide under reduced motion. Peek/expand still happens, instantly.
-Theme tokens on chart scale chrome. ChartScaleControls uses --color-border, --color-accent, --color-text(-dim), --color-bg-panel instead of hard-coded hex.
-Shared Spinner. src/ui/Spinner.tsx wraps the loader icon with role="status", aria-busy, a stable data-testid="axis-spinner", and a default "Loading" label. Wired into IndicatorCard, OnChainPanel, ResultsModal, ScriptSettingsModal, StorageChangeDialog, and SymbolModal. Busy refresh* glyphs keep Icons.refresh + animate-spin.
-Coarse-pointer topbar targets. @media (pointer: coarse) raises command-bar / module / engine-switch buttons to a 40×40 px minimum with touch-action: manipulation.
-Modal focus restore + aria-hidden siblings. installFocusTrap accepts returnElement and hides ancestor-chain siblings with aria-hidden="true" while the trap is active (already-hidden nodes stay hidden; previous values including false are restored on dispose). Solid ref fires before insert, so the sibling walk retries on a microtask once the dialog is in-tree. Modal passes returnElement through. Dispose order: unhide, then focus returnElement or the previously focused element. Missing document.body is a no-op so test doubles keep working.
-Validation after Phase 4
-bun run typecheck:all — clean (566 app + 29 worker + 39 CLI files).
-bun run lint — exits 0 (warnings remain; no errors). New !important on the global reduced-motion rule is intentional.
-Phase 4 pins: tests/spinner.test.ts, tests/phase4-ux-tokens.test.ts, plus extensions of tests/focus-trap.test.ts, tests/ui-modal-shell.test.ts, tests/panel-hover-slide.test.ts — 36 pass.
-bun run test:unit — 4723 pass / 10 skip / 1 fail. The failure is data-source-manager > applyCachedToChart with onlyIfCurrent skips paint for a stale symbol timing out at 5 s (reproduced in isolation at ~6 s). It does not import Phase 4 UI files; treat it as a pre-existing slow DSM path, not a Phase 4 regression.
-Phase 5 — Continuous quality gates (landed)
-bun run perf:audit. scripts/perf-audit.mjs runs typecheck, a hot-path unit slice (store-append-scale, live-append, store-live-frame, paint-latency), then AXIS_BENCH=1 bun test tests/bench/. It scrapes AXIS_BENCH {json} lines from bench stdout and writes reports/perf-audit.json (gitignored). --full / bun run perf:audit:full also runs test:unit and Playwright @smoke. --skip-typecheck / --skip-bench exist for iterating on one side.
-CI firehose budget. .github/workflows/ci.yml adds a parallel Firehose budget job: bun run test:bench with AXIS_BENCH=1, 10-minute job timeout. The existing expect(sample.ms).toBeLessThan(FIREHOSE_SOFT_BUDGET_MS) (120 s) fails the job if the 500k-tick append path regresses into minutes. Dataset linear-merge keeps its 5 s soft budget.
-ADR-017 — Narrow bar plane. docs/architecture/adrs.mdx records barPlane (bars / tip / length / gen), the clone-on-full-write rule, and that store.bars stays the engine/eval source during migration.
-ADR-018 — Engine result parse + typed contract. Records the 256 KB Worker parse threshold, normalizeEngineResult as the apply envelope, and the bounded run-cache. Chunked Pyodide evaluation stays future work.
-Validation after Phase 5
-bun run typecheck:all — clean (566 app + 29 worker + 39 CLI files).
-Phase 5 pins: tests/perf-audit.test.ts — 9 pass.
-bun run perf:audit --skip-typecheck (this host, 2026-11-01): hot-path unit 441 ms; appendBar firehose 500k ticks in 19.1 s (26.1k ops/s, budget 120 s); dataset linear merge 50 pages in 829 ms (budget 5 s). Report: reports/perf-audit.json.
-9. Next move
-The six-phase audit plan is implemented through quality gates. Follow-ups that remain open: chunked Pyodide result streaming, typed-array engine envelopes, a nightly axis-nightly.yml if full e2e should stay off PR CI, and shrinking the DSM applyCachedToChart timeout. Keep requiring before/after measurements for any new hot-path change.
+FILE: docs/architecture/shared-data-plane.mdx
+Shared engine-owned market data plane
+Generalizes Engine-owned data plane from
+"one engine owns one chart's series" to "one feed per market series, shared by every
+chart and script on the deployment". The feed is the only writer; clients are readers.
+The wire carries snapshot and delta frames — never bars the client cannot verify,
+and never a second fetch for the same series.
+Goal
+One feed per feedKey, per AXIS deployment. Every chart and every script on that
+deployment reads the same feed. AXIS stops being a second fetcher for live charts:
+it subscribes, it does not fetch, for engine-fed series.
+Status
+Proposed — not implemented. What exists today:
+Bars-in mode (default): the browser fetches OHLCV from the venue source,
+stores locally, and ships bars with every run.
+data_session / live_stream mode: the engine owns the series; the client
+receives snapshots/deltas over WS /ws/live and the chart paints from them
+(see the engine-owned data plane doc). That path is per chart subscription
+and still coupled to the script run.
+This document unifies both under one feed: the feed exists independently of any
+script run, and charts/scripts are subscribers, not owners.
+D1 — Feed key grammar
+``text
+feedKey = venue "|" market "|" symbol "|" interval "|" adjustment "|" authScope
+`
+Canonical forms (lowercase venue, uppercase symbol, pair form when available):
+| Field | Canonical form | Example |
+|-------|----------------|---------|
+| venue | lowercase CCXT id | binance |
+| market | spot (default), swap, future | spot |
+| symbol | uppercase, pair form | BTC/USDT |
+| interval | AXIS interval code | 1m, 5m, 1h, 1d |
+| adjustment | none (default), split, dividend, split_dividend | none |
+| authScope | public or user: | public |
+Example: binance|spot|BTC/USDT|1h|none|public.
+The rolling window is not in the key — it is a subscribe parameter
+(windowBars). Two charts on the same series with different windows share one
+feed; the feed keeps history for the largest requested window and serves each
+subscriber a suffix. Keys are case-folded and validated server-side; an
+uncanonical key is rejected, never silently normalized.
+D2 — One writer, append-only
+One writer per feed: the feed's ingestor (venue WS or poll). All other components
+only read. The forming bar is mutable until the venue closes it; closed bars
+are immutable once committed (commit-once). A late venue correction to a closed
+bar is rejected and logged — never applied in place.
+Invalid bars (non-monotonic time, low > open/close, high 1 just attach.
+2. Send feedStatus { feed, state: "ready" | "backfilling" | "degraded", seq }.
+3. Send snapshot { feed, seq, from, to, count, bars[] } — the committed tail
+plus the current forming bar.
+4. Then stream delta { seq, forming, times[], o, h, l, c, v[], upTo } — flat
+arrays, one entry per touched bar (usually 1: the forming bar; N>1 on close
+finalization catching up a batch).
+seq is strictly monotonic per feed and survives engine restarts (persisted
+with the feed state). upTo is the watermark: the time of the newest closed
+bar the feed has committed.
+Resume
+`json
+{ "kind": "resume", "afterSeq": 18234 }
+`
+If afterSeq is within the retained delta journal: replay missed deltas.
+If afterSeq is older than the journal horizon (or unknown): the server sends a
+fresh snapshot, not a partial backfill. seq never forks; clients treat a
+snapshot as a hard resync point.
+D4 — Fan-out
+N charts and M scripts ⇒ N+M subscriptions on one feed, one venue connection
+per feed (per authScope). Scripts bind to the feed, not to the chart: a
+script running against a feed-bound chart subscribes to the same feed identity,
+so a second chart on the same series costs zero venue traffic and zero duplicate
+engine fetches.
+Refcounted. When refcount returns to 0 the feed enters an idle TTL of 10
+minutes, then releases the venue connection and evicts the in-memory window
+(the store keeps history).
+Re-subscribing inside the TTL reuses the warm feed; after eviction it is a
+fresh 0 → 1 start (backfill from the store, then venue resume).
+Limits per subscription and per user protect against subscribe storms (D8).
+D5 — AXIS client changes
+Feed-aware load path: when the active engine reports the feed_v1
+capability (from /health features), loadSymbolData becomes a subscribe —
+it opens/joins the feed and does not call the venue source, the Data
+Source Manager, or any backfill/repair path for that chart.
+barPlane (src/stores/bars.ts) is fed only by snapshot / delta for
+feed-bound charts: snapshot replaces the window, delta mutates the forming bar
+or appends on close (commit-once rules unchanged — a sealed bar that differs
+from the store is rejected and reported, not merged).
+No venue fetch, no DSM, no expand/catch-up in the feed-bound path. The
+engine is the only bar writer for those series.
+seq gap ⇒ drop the window, resubscribe, repaint. A client that detects
+delta.seq != lastSeq + 1 discards its in-memory window, sends resume
+(or re-subscribes), and repaints from the resulting snapshot. It never splices
+across a gap.
+Escape hatch: window.axis.feedDisabled = true (runtime) or FX flag
+axis.engine.feed=0 (persisted) forces the legacy bars-in path — same escape
+hatch pattern as axis.engine.stream.disabled.
+D6 — Wire encoding
+Deltas carry flat typed arrays: times (int64-ish unix seconds as
+numbers), o/h/l/c/v (float64 arrays), seq, forming (count of trailing
+forming bars), upTo. No per-bar object allocation on the hot path.
+Snapshot may stay JSON in v1 (bars[] of {time,open,high,low,close,volume}),
+matching the existing /data/series/bars read path.
+v2 moves the snapshot to the same typed-array encoding (single bulk frame,
+or chunked) once the feed contract settles; both frames versioned by an
+explicit v field, absent ⇒ v1.
+D7 — Staleness and liveness
+Freshness is defined by two signals: seq lag (expected vs received) and
+the upTo watermark (newest committed bar time).
+Client flips the feed to degraded when no delta arrives within
+2 interval durations (same 2-step rule as ENGINE_SERIES_STALE_STEPS),
+or when upTo lags the venue clock by more than 2 steps.
+Degraded ⇒ auto-resume with backoff (resume{afterSeq}), then fall back
+to a fresh snapshot. Only after N consecutive failed resumes (default 3)
+does the client fall back to the legacy venue-fetch path, and it says so in
+the connection HUD — never silently serves stale bars.
+feedStatus degraded frames from the server surface the same way; the chart
+keeps the last committed bars, clearly stale-marked.
+D8 — Multi-tenancy
+authScope is part of the key: public feeds are shareable across the whole
+deployment; user: feeds are scoped to one user (hash of the
+authenticated identity or credential ref — never the raw key).
+Credentialed feeds are never shared across users, never pooled, and never
+promoted to public.
+The venue connection is established once per (feedKey), i.e. once per
+scope. Two users on the same venue with different credentials get two feeds.
+Per-user subscription caps (default 32) enforced at subscribe time;
+public feeds share a global cap (default 256 subscriptions per feed).
+Auth is checked at subscribe; the feed never re-checks per frame (sockets are
+already authenticated), but disconnects on token revocation.
+D9 — Failure modes
+| Failure | Expected behaviour |
+|---------|--------------------|
+| Venue WS/poll down | Feed marks degraded (venue_down), keeps last committed state, retries with backoff; clients show degraded, keep last bars; closed bars immutable. |
+| Engine restart | seq restored from persisted feed state; clients resume with afterSeq; if their seq predates the retention horizon → fresh snapshot. No fork. |
+| Bar gap (missing kline from venue) | Ingest detects non-contiguous time; targeted backfill for the gap range; if unfilled, gap is reported (gapReport) and the window shows it; never fabricate bars. |
+| Client lag (slow consumer) | Bounded per-subscription buffer (default 1024 deltas); on overflow the server drops the subscription's buffered frames and demands resync; client receives a snapshot on next request. |
+| Malformed bar | Dropped at ingest; feed degraded with reason; feed_malformed_bars_total increments; other feeds unaffected; alert fires. |
+| Seq fork (two writers / duplicate seq) | Commit-once store rejects the second write; feed halts and reports seq_fork; manual inspection; clients see degraded, keep last consistent state. |
+| Partial backfill (fewer bars than windowBars) | Snapshot carries from/to; client knows the coverage; if count < windowBars, chart shows partial-history state; background backfill continues and extends via later deltas. |
+D10 — Rollout phases
+| Phase | Scope | Verification gate |
+|-------|-------|-------------------|
+| P0 | Contract + this doc + ADR-019 | Doc merged; wire contract reviewed; no code. |
+| P1 | Feed registry + backfill + validation (pyne) | Canonicalizer unit tests; backfill validator rejects bad bars; registry refcount/TTL tests; GET /data/feed serves snapshot against staging store. |
+| P2 | Client subscribe + seq-gap handling (axis) | feed-client unit tests; chart paints only from feed frames; injected seq gap e2e → snapshot resync. |
+| P3 | Scripts bind to feed | 3 scripts on one chart ⇒ zero extra venue/engine fetches (byte counter). |
+| P4 | Fallback hardening + metrics | axis.engine.feed=0 restores legacy path; seq-lag / bytes-per-delta / resync metrics emitted; kill-feed e2e passes. |
+| P5 | Remove dead paths | No engine-fed chart code path references venue fetch; flag defaults on for one release, then legacy fetch path deleted behind the escape hatch only. |
+Verification
+Five checks gate P2→P4:
+1. Two windows, one connection — two charts on the same feed, venue-side
+connection count for that feed stays 1 (feed_venue_connections{feed=…} == 1).
+2. 3 scripts, zero extra fetches — with three scripts bound to a feed-bound
+chart, the venue request counter and engine /run bar-payload bytes do not
+increase when the scripts attach.
+3. Kill the feed — venue WS dropped: within 2 intervals the client shows
+degraded; on recovery the client resumes and converges on the correct tip
+without reload.
+4. Injected seq gap — drop one delta in the server harness; the client
+detects the gap, drops the window, resubscribes, repaints from snapshot;
+final bars equal a reference client that never missed the frame.
+5. No upload after snapshot — the client byte counter shows zero bar
+bytes sent upstream after subscribe/snapshot; the only client→server frames
+are control (feed, resume, ping).
+Non-goals
+No bar upload anymore for feed-bound charts — the client never sends
+OHLCV to the engine for these series (the legacy cache-miss provide path
+remains only for non-feed engines).
+No cursor sessions from the client — no client-driven seek/paging of feed
+history; the window is a subscribe parameter; deep history comes from the
+engine's store via bounded backfill, not client cursors.
+No deep-history backfill beyond history_bars — fetches stay bounded by
+the same cap as the existing engine store (default 5000, max 100000).
+Not for CSV/file imports or on-chain datasets — those keep their own
+planes (src/onchain/`, upload store); they are not feed-eligible.
+Not multi-region / cross-deployment sharing — a feed lives on one engine
+deployment; cross-region replication is a separate design.
+No change to script semantics — scripts still see bars through the same
+apply pipeline; only the acquisition path changes.
 ---
 FILE: docs/architecture/state-namespaces.mdx
 Copyright (c) 2026 HOOX · AXIS · hoox-sh (jango_blockchained)
@@ -1728,6 +1692,7 @@ Resolution order for Access-Control-Allow-Origin:
 1. Local-dev (always echoed)
 Any http:// or https:// origin on localhost or 127.0.0.1, optional port
 (e.g. Vite :3000, axis_pwa_server :8081, Playwright ephemeral ports).
+Echoed even when ALLOWED_ORIGIN is set — a locally served PWA (e.g. http://localhost:3000) can call the deployed Worker. This is safe for the same reason as below: a remote site cannot present a localhost Origin, and the Worker never emits Access-Control-Allow-Credentials.
 Not allowed (and not needed): http://0.0.0.0:… — browsers do not use 0.0.0.0 as a page origin; binding with HOST=0.0.0.0 only means “listen on all interfaces.”
 Localhost/127 allowlisting is safe for CORS: only pages actually served from those hosts present that Origin. A public site cannot forge Origin: http://localhost:3000 in a real browser.
 2. Product hosts (2.0.1+)
@@ -1738,7 +1703,7 @@ Examples: https://axis.hoox.sh (canonical Pages), https://hoox.sh, https://pynes
 3. Project-scoped Cloudflare® Pages (not open .pages.dev)
 Canonical Pages is https://axis.hoox.sh (product host above). Preview hashes on .axis.pages.dev (and the apex axis.pages.dev) are also echoed. Legacy .pynescript-axis.pages.dev still matches. Arbitrary third-party Pages projects (evil.pages.dev, other apps) fall through to the allowlist fallback — they are not reflected.
 4. ALLOWED_ORIGIN allowlist
-Comma-separated exact origins in env.ALLOWED_ORIGIN (e.g. https://a.example,https://b.example). If the request Origin is listed, echo it; otherwise return the first entry (default https://pynescript.online).
+Comma-separated exact origins in env.ALLOWED_ORIGIN (e.g. https://a.example,https://b.example). If the request Origin is listed, echo it; otherwise the response carries no Access-Control-Allow-Origin header (the picker returns ''). Local-dev (§1) and product hosts (§2–3) are resolved before this list is consulted. Note: when ALLOWED_ORIGIN is unset, the default fallback list is https://pynescript.online, which is echoed like any listed entry.
 CORS headers applied:
 ``
 Access-Control-Allow-Origin:
@@ -1789,7 +1754,7 @@ Invariants & edge cases
 5. No open .pages.dev* — only the Pages project axis previews (.axis.pages.dev`) are product-scoped.
 Failure modes
 | Browser console | Meaning |
-| --- | --- |
+| ---------------------- | ----------------------------------------------------------------- |
 | blocked by CORS policy | Origin not allowlisted |
 | preflight 404 | Server lacks OPTIONS |
 | No ACAO on error body | Some error paths forgot headers (Worker try/catch mostly covered) |
@@ -2122,129 +2087,6 @@ while capabilities resolve, persistence works as before.
 (tests/integration/pyne-data-session.e2e.test.ts against the real PYNE
 /data/*` store). A full UI-level e2e (every-tick on Pro without local bars,
 cache-miss upload, bar-close fallback) still needs a browser run.
----
-FILE: docs/devops/harden-perf-audit-2026-08-11.md
-AXIS Hardening + Performance Audit
-Date: 2026-08-11
-Scope: Specialist findings across security, hardening, reliability, and performance (Worker, client, desktop).
-Method: De-duplicate, drop false positives, rank by (severity × user impact × inverse effort). Spot-checked critical paths in-repo.
----
-Executive summary
-AXIS has a production-critical Worker auth gap: worker/wrangler.toml commits ALLOW_OPEN_KEYS = "1" with D1 bound and API_KEYS KV commented out. In that configuration, requireApiKey accepts any non-empty Bearer, partitioning the script library by hash of attacker-chosen tokens with no minting/revocation. Even with open keys off, unbound KV still accepts any well-formed pn_… shape key.
-Alongside that, browser-callable Worker surfaces are overly open: *CORS echoes any https://.pages.dev Origin, POST /api/run is unauthenticated (and uncapped/untimeouted), the GitHub device-flow OAuth proxy can accept body clientId and return repo-scoped tokens with weak rate limits, and the client plugin loader can dynamically import arbitrary HTTPS URLs into the app origin.
-On the product path, the highest user-visible reliability/perf debt is OHLCV cache thrash (getCachedBars prefers IDB over warm memory; DSM re-validates/full-loads every page), multi-MB DefiLlama protocol payloads cached whole, engine WS dead-client thrash, Session DO shared-upstream teardown, and full-series normalize/JSON on every live re-run plus editor keystroke cost.
-Recommended posture: Ship a small security + bars-cache PR first (S effort, outsized risk/perf), then /api/run + OAuth hardening, then WS/DO and live-tip apply path.
-De-dupe notes: Two identical server.ts ETag arrayBuffer() findings merged (kept as medium). /api/run auth and size/timeout findings treated as one top fix. Related bars-cache IDB issues kept separate in backlog (eviction, write amp, list getAll).
-False positives: None of the provided items were rejected after review. Severity of open auth is not* overstated for any deploy that uses committed wrangler.toml vars against real D1.
----
-Critical / High
-Critical
-| Area | File | Issue | Fix | Effort |
-|------|------|-------|-----|--------|
-| security | worker/wrangler.toml (+ worker/src/auth.ts) | Open keys + D1 without API_KEYS KV | Prod: unset/0 ALLOW_OPEN_KEYS, bind KV, mint-only keys; refuse open+D1 deploys | S |
-High — Security
-| Area | File | Issue | Fix | Effort |
-|------|------|-------|-----|--------|
-| security | worker/src/index.ts | PRODUCT_ORIGIN_RE allows any .pages.dev | Project-scoped Pages hosts or ALLOWED_ORIGIN only | S |
-| security | worker/src/runtime.ts | Unauthed /api/run; no rate/size; hung proxy | requireApiKey in prod; rate limits; body caps; AbortSignal.timeout | M |
-| security | worker/src/git-oauth.ts | Body clientId; repo scope token return; weak RL | Env-only client id; reduce scope; Origin + durable IP limits | M |
-| security | src/plugins/loader.ts | Arbitrary remote import() + restore + host.fetch | Default-deny remote in prod; allowlist + SRI; sandbox; confirm restore | L |
-High — Reliability
-| Area | File | Issue | Fix | Effort |
-|------|------|-------|-----|--------|
-| reliability | src/engines/engine-ws.ts | Dead clients recreated every call → no cool-down | Cool-down TTL; skip WS while dead | M |
-| reliability | worker/src/durable-objects/session.ts | One client error kills shared upstream; no reconnect/cleanup | Per-client drop; backoff reconnect; hibernation cleanup | M |
-| reliability | src/engines/catalog.ts (Pyodide) | runPython sync; ignores AbortSignal; can freeze UI | Wall-clock timeout; async eval if available; wire real signal | L |
-| reliability | public/sw.js | Unbounded axis-runtime-v3 cache | LRU/max entries·bytes; keep strategy.ts in sync | M |
-High — Performance
-| Area | File | Issue | Fix | Effort |
-|------|------|-------|-----|--------|
-| performance | src/data/bars-cache.ts | getCachedBars ignores warm memory; stale IDB vs memory SoT | Memory-first; hydrate on IDB hit; count helper | S |
-| performance | src/data/data-source-manager.ts | Per-page full validate + double get for .length | In-memory density; validate at phase ends; bar-count helper | M |
-| performance | src/onchain/defillama.ts (+ worker onchain cache) | Full multi-MB protocol JSON for body.tvl only | Strip to name/slug/tvl; avoid full-body cache | M |
-| performance | src/indicators/runner.ts + src/streams/multiplex.ts | Full normalize + full OHLCV JSON every live re-run | Tip/delta payloads; tip-only map when length stable | M–L |
-| performance | src/editor/PyneEditor.tsx | Full doc.toString, tab map, stats, color scan per key | Debounce/incremental; delay materialization | M |
----
-Medium / Low backlog
-Medium — Security / hardening
-worker/src/auth.ts: ?key= query bearer → header-only; short-lived WS tickets; scrub logs (S).
-worker/src/durable-objects/session.ts: Unauthed /api/stream relay; symbol/interval into Binance URL; shared default session (M).
-src/ui/watchlist.js (+ chart.js, symbol-autocomplete): innerHTML with symbols/labels → textContent/escape + color allowlist (S).
-src/ui/panels/FloatableShell.tsx: postMessage(..., '') and no event.origin check (S).
-src-tauri/tauri.conf.json: app.security.csp: null → strict CSP (M).
-Medium — Reliability
-src/data/bars-cache.ts: IDB series never evicted (memory is capped) (M).
-src/data/bars-cache.ts: Full-series IDB put every putCachedBars during multi-page backfill (write amp) (M).
-src/storage/local.ts: migrateOnce sets migrated=true before durable success (S).
-src/alerts/webhook.ts: fireWebhook fetch without timeout (S).
-worker/src/onchain.ts: memCache full clear at 64 → LRU; sticky protocols list (S).
-Medium — Performance
-src/ui/DataViewPanel.tsx: Crosshair rebuild clones all on-chain points (S).
-src/ui/VolumeProfileOverlay.tsx: 400ms poll + full-history recompute (S).
-src/ui/ScriptLogsPanel.tsx: Unvirtualized log For (M).
-src/chart/ChartHost.tsx: Theme JSON.stringify(overrides); stacked paint effects; inactive slot steals global manager (M).
-src/results/plot-visuals.ts: Full shape marker rebuild each run (M).
-src/data/bars-cache.ts / src/onchain/cache.ts: list via getAll() of full payloads for metadata (M).
-src/onchain/manager.ts: attach/refresh always network; ignore dataset cache TTL (S).
-src/data/watchlist-tickers.ts: Coinbase REST ≤24 parallel calls for 12 symbols (S).
-server.ts: ETag via full arrayBuffer() every GET (S) — de-duped from dual medium/low reports.
-Low
-src/storage/idb.ts: openDb missing onblocked / open timeout (S).
-src/ui/SystemLogs.tsx: Renders up to MAX_LOGS (500) without virtualization (S).
-worker/src/scripts.ts: listD1 no LIMIT/cursor (S).
-High deferred from top-12 cut (still important)
-Pyodide main-thread freeze / ignored AbortSignal (src/engines/catalog.ts) — L effort, UX-critical when local engine selected.
-SW unbounded runtime cache (public/sw.js) — quota risk over time.
----
-Recommended first PR (3–6 concrete file-level changes)
-Theme: “Fail closed on Worker identity + stop bars-cache self-DoS” — shippable in one review, low regression surface.
-1. worker/wrangler.toml
-Set ALLOW_OPEN_KEYS = "0" (or remove).
-Document / uncomment API_KEYS KV binding with real id for prod.
-Keep open keys only in local/dev overlays, never in the committed prod-facing [vars].
-2. worker/src/auth.ts
-When env.DB (or script routes) are active and API_KEYS is unbound, do not accept open or shape-only keys.
-Prefer: require KV for any durable partition; reject with clear API_KEYS_REQUIRED.
-3. worker/src/index.ts
-Replace open (?:[\w-]+\.)pages\.dev with project-scoped host(s) (e.g. .pynescript-axis.pages.dev) and/or rely on ALLOWED_ORIGIN list.
-Update worker/tests/cors-origin.test.ts accordingly.
-4. src/data/bars-cache.ts
-getCachedBars: if peekMemoryBars(key) is warm, return a slice immediately; on IDB hit, hydrate memory then return.
-Add getCachedBarCount() (or extend getCachedRange) so DSM gap progress does not need full clones.
-5. worker/src/runtime.ts (minimal slice if room)
-Reject oversized script / data arrays; AbortSignal.timeout on proxyToExternal.
-Full requireApiKey gate can land here or immediately in PR2 if scope must stay tiny.
-6. Optional same-PR XSS quick wins
-src/ui/watchlist.js (+ symbol-autocomplete / chart label paths): stop unescaped innerHTML for symbols/labels.
-Out of first PR: OAuth redesign, plugin sandbox, DO session rewrite, tip-only engine protocol, editor incremental architecture, Tauri CSP (needs careful connect-src inventory).
----
-Out of scope notes
-Not invented: No issues beyond the specialist JSON; ranking and merge only.
-Deploy secrets / CF dashboard IDs: Binding real API_KEYS / USAGE KV ids is an ops step; code and wrangler.toml can enforce fail-closed but cannot invent production namespace IDs.
-External services: Binance/Coinbase/DefiLlama availability and their own rate limits; we only fix AXIS relay/cache behavior.
-Pine language / pyne Pro API contract changes: Tip/delta run payloads may need pyne coordination if the engine API must change; client-side tip-only apply can proceed without that.
-TradingView / trademark APIs: Not implicated; do not introduce fictional host SDKs while fixing XSS/CSP.
-Full plugin isolation architecture (iframe/worker sandbox, capability tokens): tracked as L; first step is default-deny + allowlist, not a complete plugin platform.
-E2E of production OAuth apps / GitHub App rotation: Policy and App settings outside this repo audit.
-Desktop packaging / store review beyond setting a non-null CSP in tauri.conf.json.
----
-Suggested follow-on PR sequence
-| PR | Focus | Why |
-|----|--------|-----|
-| 1 | Auth fail-closed + CORS + memory-first cache | Critical risk + S-effort perf correctness |
-| 2 | /api/run gate, rate limits, body caps, proxy timeout | Stops public compute abuse |
-| 3 | Git OAuth env-only client, scope, durable RL | Token theft / abuse surface |
-| 4 | DSM walkBackRange + DefiLlama strip + attach cache-first | Bandwidth/CPU on data plane |
-| 5 | engine-ws cool-down + Session DO lifecycle | Live chart stability |
-| 6 | Tip-only apply + multiplex delta; editor keystroke | Sustained UI perf |
-| 7 | Plugins default-deny + Tauri CSP + postMessage origin | Client hardening |
-| 8 | SW LRU, IDB eviction/meta list, webhook/migrate/idb open | Backlog reliability |
----
-Ranking rubric (applied)
-1. Severity (critical > high > medium > low).
-2. User impact (data/account compromise, public compute cost, chart freezes, multi-MB downloads, every-keystroke jank).
-3. Effort (prefer S/M for top_fixes when severity ties).
-4. Dependency (auth/CORS before metering; memory-first cache before DSM rewrite pays off fully).
 ---
 FILE: docs/devops/index.mdx
 Copyright (c) 2026 HOOX · AXIS · hoox-sh (jango_blockchained)
@@ -3165,10 +3007,10 @@ Every built-in starts with:
 //@version=6
 // AXIS first-party built-in. Original source — not a TradingView® template.
 `
-They wrap public technical-analysis formulas through PYNE ta.* (SMA, RSI, ATR, …) or short original implementations of well-known public recurrences (McGinley Dynamic, Fisher Transform, floor pivots). AXIS Drawings is the overlay example for line, linefill, box, label, polyline, and table. They are not copies of TradingView® built-in templates.
+They wrap public technical-analysis formulas through PYNE ta. (SMA, RSI, ATR, …) or short original implementations of well-known public recurrences (McGinley Dynamic, Fisher Transform, floor pivots). AXIS Drawings is the overlay example for line, linefill, box, label, polyline, and table. They are not copies of TradingView® built-in templates.
 Apply
 | Where | How |
-| --- | --- |
+| ----------------- | ------------------------------------------------------------------------------------ |
 | Scripts panel | Built-in → search → click a row. Runs onto the chart as a new instance. |
 | Add ▾ | Topbar or editor Add chevron → Add built-in script… |
 | ⌘/Ctrl+K | Add built-in script…, or type rsi / macd / vwap (two+ characters) to jump. |
@@ -3177,11 +3019,11 @@ Applied scripts persist with the workspace like any other Run. Open Script Setti
 Inventory
 Grouped by catalog category. covers is the public TA idea, not a vendor product name.
 Moving averages
-SMA, EMA, WMA, RMA (Wilder), VWMA, Hull, DEMA, TEMA, ALMA, KAMA, LSMA, median, SWMA, McGinley Dynamic, MA ribbon, percent envelope, MA cross (study).
+SMA, EMA, WMA, RMA (Wilder), VWMA, Hull, DEMA, TEMA, ALMA, KAMA, LSMA, median, SWMA, McGinley Dynamic, MA ribbon, percent envelope, MA cross (study), AXIS Kit EMA (library-backed OOP EMA).
 Channels
 Bollinger Bands, %B, bandwidth, Keltner, Donchian, linear-regression channel / curve, short-vs-long Bollinger width.
 Oscillators
-RSI, Stochastic, Stoch RSI, MACD, CCI, momentum, ROC, Williams %R, Awesome Oscillator, Ultimate Oscillator, TRIX, TSI, CMO, Fisher Transform, Coppock, KST, Relative Vigor, Relative Volatility, DPO, PPO, PVO, Balance of Power, Bull/Bear Power, Connors RSI, SMI, Woodie CCI, RCI, Ulcer Index, Mass Index, Choppiness, trend strength (ADX).
+RSI, AXIS Kit RSI (library-backed OOP RSI), Stochastic, Stoch RSI, MACD, CCI, momentum, ROC, Williams %R, Awesome Oscillator, Ultimate Oscillator, TRIX, TSI, CMO, Fisher Transform, Coppock, KST, Relative Vigor, Relative Volatility, DPO, PPO, PVO, Balance of Power, Bull/Bear Power, Connors RSI, SMI, Woodie CCI, RCI, Ulcer Index, Mass Index, Choppiness, trend strength (ADX).
 Trend
 Supertrend, ADX, DMI, Aroon / Aroon Osc, Parabolic SAR, Vortex, Ichimoku, Chande Kroll stop, Chandelier exit, volatility stop, Alligator, fractals, ZigZag.
 Volume
@@ -3190,10 +3032,47 @@ Volatility / pivots / session
 ATR, true range, historical volatility, average range; floor pivots from the prior day, pivot high/low; close-vs-volume correlation; session background.
 Strategies
 SMA cross, MACD cross, RSI mean-reversion, Bollinger bounce, Supertrend follow, SAR flip, Keltner break, Donchian break, momentum, stochastic cross, bar up/down, consecutive closes, inside bar, outside bar, pivot reversal, ATR expansion.
+Built-in libraries
+Two first-party Pine libraries ship inside the app and resolve offline — no publish step, no git, no network. Import them like any library:
+`pine
+//@version=6
+indicator("My study")
+import axis/AxisMa/1 as ma
+import axis/AxisOsc/1 as osc
+`
+| Import | Contents |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| axis/AxisMa/1 | EmaState / RmaState UDTs with update() methods, plus a chained MaChain pipeline (newChain().ema(n).rma(m) + feed(src)). SMA-seeded like ta.ema / ta.rma, then alpha = 2/(len+1) (EMA) or 1/len (Wilder RMA). Na-safe: na input holds state, flat seed windows are handled explicitly. |
+| axis/AxisOsc/1 | RsiState / AtrState UDTs with update() methods, plus an exported trueRange(high, low, prevClose) and a chained OscChain pipeline (newChain().rsi(n).atr(m) + feed(high, low, src)). Wilder smoothing, SMA-seeded like ta.rsi / ta.atr. Edge cases: a flat window reads RSI 50; zero average loss with positive gain reads 100. |
+Both are written OOP-style (typed UDTs, method receivers, @field / @param docs) and are the same sources the axis-kit-ema / axis-kit-rsi built-ins and the rewritten ema / rma / atr built-ins run on. Numerics match ta. within float noise (max abs diff ≈ 1.8e-15 to 1.5e-14 on a 150-bar series, measured via the local engine).
+The chains are built once in a var initializer and advanced one bar at a time — no per-bar state plumbing:
+`pine
+//@version=6
+indicator("EMA of RMA")
+import axis/AxisMa/1 as ma
+var ma.MaChain pipe = ma.newChain().ema(3).rma(5)
+plot(pipe.feed(close), "ema→rma")
+`
+Chain rules, enforced by the engine runtime:
+Legs live in parallel arrays of flat UDTs plus an array order list (1 = EMA/RSI, 2 = RMA/ATR). The engine cannot nest UDTs inside array elements, so there is no stage/wrapper type.
+RSI legs consume the running value produced by the previous leg; ATR legs ignore it and consume the raw bar (high / low / previous src, tracked once per bar). An ATR leg anywhere in the chain therefore yields the same series.
+An empty chain (ma.newChain()) passes the source through unchanged.
+Numeric output tracks ta. exactly: EMA and RMA are bit-identical to ta.ema / ta.rma; RSI within ~1.5e-14; ATR within ~1.8e-15 (150-bar synthetic).
+The axis namespace is reserved for first-party libraries: built-ins win over the published cache, always offline. An unknown axis/ import (e.g. axis/AxisFuture/9) falls back to the normal published/git resolution path, so nothing else changes. Published libraries in your own namespace keep working exactly as before.
+A minimal consumer:
+`pine
+//@version=6
+indicator("Kit EMA", overlay=true)
+import axis/AxisMa/1 as ma
+len = input.int(20, "Length", minval=1)
+var ma.MaChain pipe = ma.newChain().ema(len)
+plot(pipe.feed(close), "EMA", color=#6366f1, linewidth=2)
+`
+The individual states (ma.EmaState, osc.RsiState, …) remain exported and usable on their own — the chain API is built on them.
 What AXIS does not ship
 Some names that appear on closed chart hosts are skipped on purpose (proprietary scoring, extra market data, tick aggressor feeds, or chrome AXIS already has):
 | Skip | Why |
-| --- | --- |
+| ---------------------------------------- | ---------------------------------------- |
 | Technical Ratings | Proprietary composite |
 | Dividend yield / open interest | Extra feeds |
 | Compare / multi-time-period charts | Host layout (AXIS Compare + multi-chart) |
@@ -3205,9 +3084,10 @@ Some names that appear on closed chart hosts are skipped on purpose (proprietary
 See src/indicators/builtins/skipped.ts for the full skip list.
 Library starter pack vs built-ins
 | Pack | Role |
-| --- | --- |
-| Built-ins (src/indicators/builtins/) | Always in the app; apply from Scripts / ⌘K |
-| examples/script-library-starter.json` | Importable v6 language examples (libraries, enums, MTF) for the Script Library |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-ins (src/indicators/builtins/) | Always in the app; apply from Scripts / ⌘K. Includes the importable axis/* libraries (see above) |
+| examples/script-library-starter.json | Importable v6 language examples (libraries, enums, MTF) for the Script Library |
+| examples/script-library-cross-tests.json | Importable cross-test pack — crossover/crossunder plotshape markers in all three script kinds (library, indicator, strategy`) |
 Prefer built-ins for “add RSI to this chart”. Prefer the starter pack when learning Pine v6 library/enum patterns.
 See also
 Scripts (indicators & strategies)
@@ -3379,7 +3259,7 @@ Templates: save/load drawing packs (axis.drawingTemplates.v1)
 Duplicate / tag symbol helpers for multi-chart workflows
 Interface surface
 Toolbar on chart host (DrawingToolbar)
-Active tool in store; layer sync via createEffect on store.drawingTool
+Active tool in store; layer sync via createTrackedEffect on store.drawingTool
 Pane manager hosts price chart; drawings bind to time/price coordinates (not pixel-only)
 Workflows
 Annotate a level
@@ -3533,7 +3413,7 @@ Product chrome only. Engine/endpoint/mode are on Runtime. Chart type, interval, 
 | --- | --- |
 | Chart interval | The interval the chart opens with; saving reloads the active symbol |
 | Watchlist refresh | Clamp 5–120 seconds |
-| Chart theme | Preset picker (void / classic / mono / boutique dark & light) — see src/theme/presets.ts |
+| Chart theme | Theme studio: visual preset shelf, live preview, searchable token workspace, saved themes, bar palettes — see src/theme/presets.ts |
 | History bars | One-shot Load depth (venue may clamp further) |
 | Rolling window | Base chart/engine window (200–4500 bars). Live charts anchor at the TradingView-style period boundary — week start for intraday, month start for daily, year start for weekly/monthly (UTC) — grow up to +20% (hard cap 5000), then reset to that boundary when it fits, otherwise to the base. This keeps bar_index and the first strategy event stable between resets instead of sliding the head on every candle. The engine depth grows in 100-bar chunks so live subscriptions do not resubscribe per tick. The anchor needs extra history: set History bars above the Rolling window. Because the cap must drop bars, a reset at the ceiling lands on the base window when the boundary is already the window head — bar_index shifts once per grow cycle, not per candle. |
 | MCP | Connect this tab to MCP (default on). Requires a Worker API key under Settings → Storage → Cloud Worker & MCP. Status line shows open / idle / error. See MCP (agents). |
@@ -4002,7 +3882,7 @@ Workspace
 | statusbar.png | Connection HUD |
 | command-palette.png | ⌘K / Ctrl+K |
 | layers.png | Panes, overlays, scripts, drawings |
-| theme-panel.png | Settings → Theme presets |
+| theme-panel.png | Settings → Theme studio (presets, live preview, tokens) |
 | workspace-mobile.png | 390×844 PWA |
 Chart & drawings
 | Still | What |
@@ -4081,7 +3961,7 @@ Script library
 The script library is the operator-facing surface of storage plugins. The editor holds the working document; the library is durable, named documents with metadata.
 Abstract
 | Backend | Id | Medium | Auth |
-| --- | --- | --- | --- |
+| ------- | ------- | -------------------------------------------------- | ------------------ |
 | Local | local | IndexedDB (pynescript.axis.storage), LS fallback | none |
 | Cloud | cloud | Worker /api/scripts (D1 or memory) | Bearer Pro API key |
 | Git | git | GitHub/GitLab Contents API | PAT |
@@ -4091,7 +3971,7 @@ Service layer (listScripts, readScript, writeScript, …) never talks to engines
 Interface surface
 Manager → Script Library:
 | Control | Behavior |
-| --- | --- |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
 | Backend select | Prompts to copy scripts onto the new engine (source is never deleted) |
 | Refresh | list() |
 | Name / description | Metadata for next write |
@@ -4116,9 +3996,11 @@ Original AXIS Pine catalog — apply from Scripts → Built-in or ⌘K Add built
 Pine Script™ v6 starter pack
 Repo ships a portable library dump of v6 language examples (libraries, enums, MTF):
 | Path | Role |
-| --- | --- |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | examples/script-library-starter.json | Importable library JSON (//@version=6 helpers + sample studies) |
+| examples/script-library-cross-tests.json | Importable cross-test pack: crossover/crossunder markers (green triangleup / red triangledown plotshape) across all three Pine script kinds — library (AxisCrossKit helpers), indicator (EMA / MACD / RSI / price-vs-SMA + a library-consumer), and strategy (MA and MACD entries/exits with the same markers) |
 Import: Manager → Script Library → Import JSON → pick the file (or any prior export). Uses importLibraryJson with new ids so it merges into the active backend (local / cloud / git).
+Cross-test pack: visual proof of all three Pine declaration kinds in one pass. Import the pack, then add any Cross Test · … script to the chart — each marker has the same grammar (green triangleup below the bar on cross up, red triangledown above on cross down). The Cross Test · Kit Consumer entry additionally proves the library import path: publish AxisCrossKit from the Library panel first (namespace defaults to user), then import user/AxisCrossKit/1. Note: PYNE does not carry [1] history references or ta.* state across the library boundary, so AxisCrossKit tracks prior values with var state instead of ta.crossover — a library built on ta.crossover compiles clean but its crosses never fire in a consumer.
 Prefer //@version=6 for new scripts; engines accept v5/v6 when the runtime supports them.
 Local backend
 DB name pynescript.axis.storage v1 stores scripts + kv
@@ -4134,7 +4016,7 @@ Default endpoint falls back to store.endpoint or http://127.0.0.1:8787
 Configure key in library panel or Settings-related config; keys stay in this browser’s localStorage state blob.
 Git backend
 | Invariant | Detail |
-| --- | --- |
+| ------------ | ----------------------------------------------- |
 | Save commits | Each write/remove is a commit (+ push via API) |
 | Drafts local | No remote commit for draft buffer |
 | basePath | Default pine-library/ |
@@ -4168,7 +4050,7 @@ Research monorepo
 3. PR review on GitHub UI
 Internals
 | Path | Role |
-| --- | --- |
+| -------------------------------------------- | ------------------------------------------------ |
 | src/ui/ScriptLibraryPanel.tsx | UI |
 | src/ui/library/cards.tsx | Built-in / personal cards + version history |
 | src/ui/library/prefs.ts | Pinned scripts + recent built-ins (localStorage) |
@@ -4183,7 +4065,7 @@ Internals
 Contract: Plugin types StoragePlugin`.
 Failure modes
 | Symptom | Cause | Mitigation |
-| --- | --- | --- |
+| ----------------------- | --------------------------- | -------------------------- |
 | Empty list after switch | Wrong backend / auth | Check status line + key |
 | 401 cloud | Bad/missing key | Regenerate; re-save config |
 | 409 cloud | Revision conflict | Re-read then write |
@@ -4984,7 +4866,7 @@ Names: AXIS is the chart PWA · PYNE is the Pine Script™ language and runtime 
 Pine Script™ and TradingView® are trademarks of TradingView®, Inc. Cloudflare® is a registered trademark of Cloudflare®, Inc. This project is independent and not affiliated with or endorsed by TradingView®, Inc. or Cloudflare®, Inc.
 What's new
 The current 2.28.0 build — full detail in the changelog:
-The in-browser engine vendors PYNE 0.6.29 — wheel pynescript-0.6.29-py3-none-any.whl (vendor/ and public/vendor/, path in src/engines/catalog.ts). That is what AXIS ships; PyPI may be ahead. Self-hosted Pyodide stays 0.29.5. See engine plugins.
+The in-browser engine vendors PYNE 0.7.6 — wheel pynescript-0.7.6-py3-none-any.whl (vendor/ and public/vendor/, path in src/engines/catalog.ts). That is what AXIS ships; PyPI may be ahead. Self-hosted Pyodide stays 0.29.5. See engine plugins.
 Results overlay, watchlist, and plot chrome — Events filter/search, plot min/max/Δ%, saved-run management; watchlist big-price view + 24h range; Scripts panel line type and Pine display. targets. See strategy and results.
 Larger grids and footprint — layouts 6 (3×2) and 8 (4×2); Layers → Footprint paints per-candle buy/sell cells from the OHLCV estimate. See charting.
 Abstract
@@ -5524,7 +5406,7 @@ Config
 Boot pipeline (_ensure)
 1. Prefetch assets (prefetchPyodideAssets) — wasm, stdlib zip, micropip wheels.
 2. loadPyodide({ indexURL }).
-3. micropip.install same-origin /vendor/pynescript-0.6.29-py3-none-any.whl and the antlr4 4.13.2 wheel.
+3. micropip.install same-origin /vendor/pynescript-0.7.6-py3-none-any.whl and the antlr4 4.13.2 wheel.
 4. Fetch /pyodide/pynescript_runtime.py and runPythonAsync it.
 Refreshing the pyne wheel (after pyne compiler/runtime changes):
 `bash
@@ -6156,8 +6038,7 @@ Config is usually empty for venue streams; custom streams may declare configSche
 Internals
 | Path | Role |
 | --- | --- |
-| src/streams/catalog.ts | Built-ins + register helpers |
-| src/streams/ws-venues.ts | Shared venue WS URL + subscribe builders |
+| src/streams/catalog.ts | Built-ins + register helpers. Each venue stream owns its URL and subscribe frame. |
 | src/streams/binance.ts | Shared Binance helpers (if split) |
 | src/streams/multiplex.ts | Multi-symbol helpers |
 | worker/src/durable-objects/session.ts | SessionDO multi-venue fan-out |
@@ -6179,7 +6060,7 @@ Not built-in. After load:
 1. Config endpoint = Worker origin (https://…workers.dev or local http://127.0.0.1:8787).
 2. Client opens wss://…/api/stream?session=…&venue=binance&symbol=BTCUSDT&interval=1m.
 3. Worker routes to SessionDO; DO opens one upstream WS for the venue and broadcasts raw kline JSON.
-The DO supports the built-in CEX venues (Binance, OKX, Bybit, Coinbase, Kraken, MEXC) via the venue query param. Each venue's WS URL and subscribe message is built from src/streams/ws-venues.ts — the same shared helper used by browser-side StreamPlugins.
+The DO supports the built-in CEX venues (Binance, OKX, Bybit, Coinbase, Kraken, MEXC) via the venue query param. buildVenueWs in worker/src/durable-objects/session.ts builds that socket. The browser streams in src/streams/catalog.ts open the venues directly and must subscribe the same channels.
 Requires SESSIONS Durable Object binding (often commented in wrangler.toml until provisioned).
 Reconnect & status honesty
 Built-in venue streams use openReconnectableWs (src/streams/reconnect-ws.ts):
@@ -6277,7 +6158,7 @@ Conceptual model
 Atlas tables
 Plugin system
 | Feature | Primary paths |
-| --- | --- |
+| --------------- | -------------------------------------------------------------------- |
 | Contracts | src/plugins/types.ts |
 | Registry | src/plugins/registry.ts |
 | Bootstrap | src/plugins/bootstrap.ts |
@@ -6288,7 +6169,7 @@ Plugin system
 | Docs (in-tree) | src/plugins/README.md |
 Data plugins
 | Feature | Primary paths |
-| --- | --- |
+| ----------------------- | --------------------------------------------------------------------------------------------------- |
 | Sources | src/sources/catalog.ts, upload-store.ts |
 | Streams | src/streams/catalog.ts, multiplex.ts |
 | Engines | src/engines/catalog.ts |
@@ -6300,7 +6181,7 @@ Data plugins
 | Chart themes | src/theme/presets.ts, catalog.ts, manager.ts, ui/ThemePanel.tsx |
 Storage / library
 | Feature | Primary paths |
-| --- | --- |
+| ----------------------------------------------------------------------- | ------------------------------------------------------ |
 | Catalog | src/storage/catalog.ts |
 | Local IDB | src/storage/local.ts, idb.ts |
 | Cloud | src/storage/cloud.ts |
@@ -6308,10 +6189,11 @@ Storage / library
 | Service façade | src/storage/service.ts |
 | Library panel | src/ui/ScriptLibraryPanel.tsx |
 | v6 starter pack | examples/script-library-starter.json |
-| First-party built-in scripts | src/indicators/builtins/ |
+| Cross-test pack (indicator/strategy/library cross markers) | examples/script-library-cross-tests.json |
+| First-party built-in scripts (incl. axis/ libraries, libraries.ts) | src/indicators/builtins/ |
 UI (UI)
 | Feature | Primary paths |
-| --- | --- |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Entry | src/index.tsx, src/app.tsx |
 | Chart host | src/chart/ChartHost.tsx, ChartWorkspace.tsx, pane-manager.ts, pane-badge.ts, series-factory.ts |
 | Price-scale decimals | src/chart/price-precision.ts |
@@ -6337,7 +6219,7 @@ UI (UI)
 | Desktop shell bridge | src/desktop/, src-tauri/ |
 Worker
 | Feature | Primary paths |
-| --- | --- |
+| ---------------------------- | --------------------------------------------------------- |
 | Router / CORS | worker/src/index.ts (pickOrigin) |
 | Shared HTTP / proxy / limits | worker/src/http.ts, proxy-router.ts, rate-limit.ts |
 | Client throttle | src/utils/throttle.ts |
@@ -6352,7 +6234,7 @@ Worker
 | MCP CLI | packages/cli/src/commands/mcp.ts (axis mcp) |
 Build / ops
 | Feature | Primary paths |
-| --- | --- |
+| ----------------- | --------------------------------------------------------------------- |
 | Package scripts | root package.json (dev, build, test:, axis:, desktop:) |
 | AXIS CLI | packages/cli/ (@hoox-sh/axis-cli) |
 | Static server | axis_pwa_server.py |
@@ -6362,21 +6244,22 @@ Build / ops
 | CI | .github/workflows/ci.yml (coverage + e2e smoke) |
 | Coverage gate | scripts/check-coverage.mjs (scoped core ≥95%) |
 | Component lab | .storybook/, src/stories/ (bun run storybook :6006) |
-| Harden/perf audit | docs/devops/harden-perf-audit-2026-08-11.md |
+| Harden/perf audit | .openorchestrate/proof/harden-perf-audit-2026-08-11.md |
 Examples & tests
 | Feature | Primary paths |
-| --- | --- |
+| ------------------------- | ------------------------------------------ |
 | Example plugins | public/plugins/.js |
 | Pine v6 library starter | examples/script-library-starter.json |
+| Pine v6 cross-test pack | examples/script-library-cross-tests.json |
 | First-party built-in Pine | src/indicators/builtins/ |
 | Unit tests | tests/ |
 | Worker tests | worker/tests/ |
-| E2E | e2e/**, playwright.config.ts |
+| E2E | e2e/*, playwright.config.ts |
 | Testing guide | TESTING.md |
 | Legacy notes | LEGACY.md |
 Namespaces & keys
 | Key / namespace | Use |
-| --- | --- |
+| ---------------------------- | ----------------------------------------- |
 | pynescript.axis.plugins.v1 | Installed dynamic plugins |
 | pynescript.axis.library.v1 | Local library LS fallback |
 | pynescript.axis.storage | IDB database name |
@@ -6385,7 +6268,7 @@ Namespaces & keys
 | Contract ns | pynescript.axis.plugins.v1 (conceptual) |
 Infrastructure constants
 | Name | Value |
-| --- | --- |
+| --------------- | ----------------------------- |
 | Pages project | axis |
 | Pages URL | https://axis.hoox.sh |
 | Worker script | worker-axis |
@@ -6957,7 +6840,7 @@ Solid vs imperative boundary
 `
 On cleanup: destroy drawing layer, dispose manager, clear accessors.
 Data path
-setDataToChart(bars) applies OHLCV; createEffect on store.bars re-applies if bars change outside load helper.
+setDataToChart(bars) applies OHLCV; createTrackedEffect on store.bars re-applies if bars change outside load helper.
 Run apply (chart side)
 From runAndApply (indicators):
 syncOverlayLines — update existing overlay series in place (avoids destroy→blank→add flash on live re-runs)
@@ -7241,7 +7124,7 @@ Completion corpus
 src/editor/data/pyne-builtins.json is synced from PYNE (scripts/sync-pyne-builtins.sh). Offline completion/hover fall back to this catalog; optional remote LSP when the Pro API is available.
 Remote LSP bridge
 PYNE exposes four HTTP endpoints, and AXIS wires all four: POST /lsp/completion, POST /lsp/hover, POST /lsp/diagnostics, POST /lsp/convert (src/editor/pyne-lsp-client.ts). Everything else the PYNE language server advertises over stdio (signature help, document symbols, formatting, folding, document color, convert-to-v6) has a local CodeMirror implementation instead — pine-call-params.ts, pine-symbols.ts, pine-format.ts, code-folding.ts, pine-colors.ts, pine-convert.ts. Library annotation hover (//@function, //@param, //@returns, //@type, //@field, //@variable, //@description) is parsed locally in pyne-doc-annotations.ts and rendered as verbatim Markdown, matching PYNE's card shape.
-The Pyodide runtime vendors pynescript-0.6.29-py3-none-any.whl; the builtins catalog is byte-identical to PYNE's builtin_metadata.json (941 entries).
+The Pyodide runtime vendors pynescript-0.7.6-py3-none-any.whl; the builtins catalog is byte-identical to PYNE's builtin_metadata.json (942 entries).
 Navigation
 Pine-aware symbol navigation runs locally from one symbol index (src/editor/symbol-index.ts) — no round trip to the Pro API, so it works in Pyodide and offline mode.
 | Action | Key | Also |
@@ -7330,8 +7213,8 @@ Implemented in src/app.tsx (repo root product UI).
 Stack
 | Concern | Choice |
 | --- | --- |
-| Framework | SolidJS 1.9 |
-| Bundler | Vite 6 + vite-plugin-solid |
+| Framework | SolidJS 2.0 (solid-js + @solidjs/web) |
+| Bundler | Vite 8 + vite-plugin-solid 3 |
 | Charts | lightweight-charts 5 |
 | Editor | CodeMirror 6 |
 | Icons | lucide-solid |
@@ -7665,7 +7548,7 @@ UI shell
 The shell is the non-canvas chrome: navigation of axes, market selection, modals, and status. It binds human gestures to store + plugins without owning calculation.
 Abstract
 | Component | Path | Role |
-| --- | --- | --- |
+| ------------ | ------------------------------ | -------------------------------------------------------------------------------- |
 | Topbar | ui/Topbar.tsx | Axes pickers, Run, Live, theme, modals |
 | Watchlist | ui/Watchlist.tsx | Symbols, quotes, folders, click-to-load |
 | StatusBar | ui/StatusBar.tsx | Status, engine/storage badges, trade snippet |
@@ -7683,7 +7566,7 @@ Conceptual model
 Topbar responsibilities
 Grouped left→right (axis-tb-group, data-tb-group):
 | Group | Contents |
-| --- | --- |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- |
 | brand | Logo + AXIS |
 | market | Symbol, Interval, Type (TopbarField), Compare |
 | data | Source (+ CSV upload), Load, Reload (icon-only) |
@@ -7692,7 +7575,7 @@ Grouped left→right (axis-tb-group, data-tb-group):
 | panels | List, Editor, Library, Data (Data Source Manager), Scripts, Layers, Alerts, Data window, Inputs, Results |
 | system | Second-row trailing: theme, fullscreen, chart-only, screenshot, Studio |
 | Control | Effect |
-| --- | --- |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
 | Symbol / interval | Store + Load (Enter / blur reload) |
 | Source / Stream / Engine | setActivePlugin + side effects |
 | Chart type | setChartType (candles, HA, …) |
@@ -7780,24 +7663,48 @@ State persists on store.extras; anyExtraEnabled drives the menu button state.
 Panel motion
 Panel open/close runs a short ease-out height/opacity pass (ui/effects/registry.ts, FloatableShell / DockColumn) — snappy, no layout jump.
 Status bar
-Single row:
+Two parts: a fixed one-row signal line and an expandable telemetry
+deck above it. The deck uses the same drawer grammar as System Logs — a
+fixed header, a scrolling body, and a viewport clamp — and only mounts
+while open.
+Signal line (always visible)
+One density — there is no compact/diagnostics setting anymore.
 Left — Connection HUD (ConnectionHud, data-testid="axis-connection-hud")
 Live control. The word stays Live. An amber dot means reconnecting; the tooltip carries attempt and backoff. Offline is the failure state.
-Tick pulse (fixed-width price + age)
-Compose chip — engine, source, stream, and storage. Opens Data or Studio.
-Diagnostics expands the raw eng / run / mode / path / src / str / sto chips. The preference persists (telemetry.hud.diagnostics).
-Click (or keyboard) a HUD chip for the inspector dialog above the rail. Hover does not open it. Esc or a second click closes.
-Right — status / statusMessage, strategy snippet, bar / scripts / pane counts
+Last — live price for the current symbol, tick age in the tooltip.
+Attention chips appear only while something needs them, then disappear: a degraded · unverified or failed engine feed (or one stuck for 5s+), an on-chain proxy error, and a stream/source pair mismatch with a one-click Fix. A healthy feed, a matched pair and an idle on-chain plane show nothing.
+Click (or keyboard) a chip for the inspector dialog above the rail. Hover does not open it. Esc or a second click closes.
+Middle — app status (status / statusMessage) and the closed-trade strategy figure (trades · net PnL; wins / losses / max DD in the tooltip).
+Right — chart bars (click to edit the rolling window), then a health dot and the Telemetry chevron. Neither disappears when the deck opens.
+Telemetry deck
+The chevron (or Toggle Telemetry Deck in the command palette) opens the
+drawer above the signal line. It is the detail home for everything that no
+longer fits the row:
+The header carries the provider identity — symbol · interval · venue,
+plus the market when it is not spot and key when the session is
+authenticated — and the Data / Studio shortcuts (Data opens the
+Data Source Manager panel; Studio opens the Wire page).
+The signal-path card adds the engine compose strip: Engine (product,
+endpoint in the tooltip), Runtime (browser/server/worker · local/remote),
+Execution (interpret/compile/auto · WS/REST/in tab) and Storage.
+| Card | Measured content |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signal path | SOURCE → STREAM → ENGINE → CHART as an inline SVG track. Each station shows its transport and state; each hop shows its label (WS, engine latency, paint p95). Green open, amber connecting/degraded, red error, faint idle. |
+| Latency | Rolling run and tick→frame windows: last / p50 / p95 / worst, sparklines, and paint p95 against the 16.7 ms frame budget. Empty windows say so instead of drawing a trend. |
+| Data depth | Visible rolling window vs dataset backfill, plus tick age and last-bar age. |
+| Last run | Script, duration, series / events / errors / bars. Strategies add an equity sparkline with trades, win rate, max DD and profit factor. |
+The copy button emits a stable plain-text snapshot for bug reports. Escape
+closes the deck after any open inspector. store.statusPanel.open is
+ephemeral; the preferred height persists.
 Connect MCP is a command-palette and mobile More action, not a status-bar chip.
 Routine “loaded N bars” and stream reconnect lines stay in System logs. A toast fires when retries are exhausted, or when the stream recovers from an outage longer than 8s.
-Telemetry planes are ephemeral (store.telemetry). Diagnostics, compact HUD, and live prefs persist.
+Telemetry planes are ephemeral (store.telemetry). Share-on-error and live prefs persist.
 Live settings (Settings dialog)
 | Setting | Default | Effect |
-| --- | --- | --- |
+| ---------------------- | ---------- | ------------------------------------------------------------------------- |
 | Enable live stream | on | live.preferAfterLoad → multiplex after Load and on boot when bars exist |
 | Indicator re-run | every-tick | or bar-close only |
-| Compact connection HUD | off | When diagnostics are on, hide source / stream / storage chips |
-| Connection diagnostics | off | Status row shows Compose instead of raw chips |
+| Ask to share on errors | off | Telemetry prompt only · nothing uploads automatically |
 Logs
 System Logs strip
 appendLog(level, message, source)
@@ -7807,7 +7714,12 @@ Boot messages, pyodide ready, live errors
 Scriptlogs & Profiler
 Script log. output and editor line-timing live on a separate path — see Debugging. Controls sit on the editor header (not the topbar) and do not write into store.logs.
 Theming
-store.theme → document.documentElement data-theme (dark \| light). Void dark is default product aesthetic. Settings → Theme picks a curated preset (void / classic / mono / boutique) and edits chart tokens live.
+store.theme → document.documentElement data-theme (dark \| light). Void dark is default product aesthetic. Settings → Theme opens the Theme studio:
+Design — a visual preset shelf (AXIS Void, Void Light, PYNE Volt, HOOX Signal, boutique and community packs) with All / Brand / Boutique / Community filters and a custom-mix card. A sticky live preview paints the resolved token bag (candles, grid, scales, crosshair, volume, chrome accents) and reports canvas contrast and override count.
+Chart tokens — a group rail for canvas, bars, grid, scales, crosshair, volume, line, area, baseline, and UI accents. Search matches labels, keys, descriptions, and Pine names. Each group has a reset, and each overridden token has its own reset that appears only while the override exists.
+Saved themes — name the live chart colors; each save embeds the current bar coloring and can be applied, updated, renamed, or deleted.
+Bar palettes — built-in and saved candle sets with thumbnails. Applying one writes it into the live chart (and the selected saved theme); updating a linked palette rewrites every theme that points at it.
+tests/theme-panel.render.tsx pins the preset pressed state, token labels, per-token reset, and library tabs. tests/store.test.ts covers single-token and group resets, including the custom → void normalization when the last override is removed.
 Accessibility / test hooks
 E2E selectors use data-testid on critical controls (axis-btn-load, axis-manager, …) per TESTING.md.
 Invariants
@@ -7817,7 +7729,7 @@ Invariants
 4. Live off leaves historical bars intact.
 Failure modes
 | Symptom | Shell-side check |
-| --- | --- |
+| -------------------- | ---------------------------------------------------------------- |
 | Pickers empty | Builtins not registered at boot |
 | Live ignores click | Live is off (stream: null) or a multiplex error is in the logs |
 | Settings probe fails | Network / CORS—not topbar bug |
@@ -7990,9 +7902,9 @@ GITLAB_OAUTH_CLIENT_ID?: string;
 `
 Vars ([vars])
 | Var | Default (repo) | Role |
-| --- | --- | --- |
+| ------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | EXTERNAL_BACKEND | "" | Flask (or other) base URL for /api/run proxy |
-| ALLOWED_ORIGIN | https://pynescript.online | Extra CORS allowlist (comma-separated); product hosts built-in |
+| ALLOWED_ORIGIN | https://pynescript.online | Extra CORS allowlist (comma-separated); product hosts built-in. Local-dev origins (localhost / 127.0.0.1, any port) are always echoed and are not affected by this list |
 | ADMIN_TOKEN | "" | Shared secret for key minting |
 | PYODIDE_IN_WORKER | "disabled" | Gate in-worker Python |
 | ALLOW_OPEN_KEYS | "1" | Local demos; set "0" in prod |
@@ -8034,7 +7946,7 @@ wrangler deploy
 Class: SessionDO exported from src/index.ts.
 Other wrangler settings
 | Setting | Value |
-| --- | --- |
+| --------------------- | ---------------- |
 | main | src/index.ts |
 | compatibility_date | 2024-11-01 |
 | compatibility_flags | nodejs_compat |
@@ -8057,7 +7969,7 @@ Invariants & edge cases
 4. Health reports which optional bindings are present.
 Failure modes
 | Deploy / runtime issue | Fix |
-| --- | --- |
+| --------------------------- | ----------------------------------------------- |
 | Deploy fails placeholder KV | Uncomment only after create, or leave commented |
 | Scripts empty | Apply SQL schema |
 | Stream 503 | Enable DO binding + migration |

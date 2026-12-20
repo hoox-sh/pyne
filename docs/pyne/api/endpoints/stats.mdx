@@ -70,6 +70,8 @@ GET /stats
   "gauges":     { "sessions.active": 1, "sessions.capacity": 64, "http.in_flight": 0 },
   "compile_cache": { "source_entries": 2, "ir_entries": 1, "has_numba": true, … },
   "sessions":      { "sessions": 1, "max_sessions": 64, "ttl_seconds": 900.0 },
+  "gap_healer":    { "enabled": true, "armed": true, "sweeps": 12, "filled": 3, "last_sweep_at": 1791968280, "sweep_s": 60.0 },
+  "feeds":         { "persist": true, "requested": 17 },
   "notes": "in-process counters; reset on worker restart"
 }
 ```
@@ -85,6 +87,17 @@ GET /stats
 | `gauges`    | number                                                      | Last value — in-flight requests, active sessions, cache entries.                                                                        |
 
 Metric names are dotted (`run.total`, `delta.bars_appended`, `http.request`) so the payload groups naturally.
+
+### Standalone sections
+
+Besides the three metric kinds, the payload carries a few pre-aggregated objects:
+
+| Section         | Contents                                                                          |
+| --------------- | -------------------------------------------------------------------------------- |
+| `compile_cache` | Live engine cache sizes and whether Numba is present                              |
+| `sessions`      | Live-session store size, capacity and TTL                                         |
+| `gap_healer`    | Background hole-healer state: `enabled`, `armed`, `sweeps`, `filled`, `last_sweep_at`, `sweep_s` |
+| `feeds`         | Requested-feeds registry: `persist` (`PYNE_PERSIST_FEEDS` state) and `requested` (feeds recorded) |
 
 ### What is tracked
 

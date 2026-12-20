@@ -1,5 +1,5 @@
 PYNE CONSOLIDATED DOCUMENTATION — LLM CONTEXT PACK
-Generated: 2026-11-23
+Generated: 2026-12-20
 Source: github.com/hoox-sh/pyne/docs/pyne
 Public: https://hoox.sh/pyne/docs
 Repository: https://github.com/hoox-sh/pyne
@@ -803,6 +803,12 @@ Every route takes the same four fields. market is optional and defaults to spot.
 | symbol | a pair, uppercased | BTC/USDT |
 | interval | canonicalized | 1h |
 Responses echo the normalized key text, e.g. binance|spot|BTC/USDT|1h.
+Requested feeds and stale gaps
+The engine remembers every feed a client asks for. /data/series/fetch, /data/series/provide, POST /data/session and the live-subscribe path all record the key in a requested_feeds table alongside bars in the same SQLite file. Recording is governed by PYNE_PERSIST_FEEDS (default 1; set to 0 to restore the old forget-after-request behavior).
+Two guarantees follow from keeping the registry (both disabled when PYNE_PERSIST_FEEDS=0):
+A request never silently binds to an ancient window. When a stored feed exists but its newest bar is older than the requested history_bars window — say the feed was last updated two months ago — POST /data/session and the subscribe path refetch from the venue before binding instead of evaluating two-month-old bars. /data/series/fetch reports how many backfill pages it wrote as backfilled.
+Gaps close themselves. A fetch persists old and new data on opposite sides of a hole (e.g. bars from last year plus today's window). The hole is closed page by page — bounded by PYNE_FEED_BACKFILL_MAX_PAGES (default 50; one page is at most 2,500 bars) — on the request itself, and the background gap healer also keeps registered-but-dormant feeds on its healing list (recently written series still take priority, and the per-sweep cap applies). A feed that stays continuous costs one indexed lookup per request.
+The registry entry is dropped when you DELETE /data/series for the key, so an explicit purge is not undone by the healer. Registry size is visible under feeds in GET /stats.
 Interface surface
 All /data/ routes require an API key (Authorization: Bearer …,
 X-API-Key). The legacy ?api_key= fallback is opt-in only
@@ -844,8 +850,9 @@ POST /data/series/fetch
 Walk CCXT fetch_ohlcv pages forward from now - history_bars and persist. history_bars defaults to 5,000 and caps at 100,000. Upstream failure is 502 UPSTREAM; missing ccxt is 503 CCXT_UNAVAILABLE.
 `json
 { "status": "success", "key": "binance|spot|BTC/USDT|1h",
-"fetched": 5000, "count": 5000, "oldest": …, "newest": … }
+"fetched": 5000, "count": 5000, "oldest": …, "newest": …, "backfilled": 0 }
 `
+backfilled counts the backfill pages (≤2,500 bars each) written to close holes between previously stored bars and the fresh window; see Requested feeds and stale gaps.
 POST /data/session
 Build a live interpret session over the stored window and bind it to the series key. Accepts the same script/inputs/realtime fields as live sessions plus exchange, symbol, interval, market, and history_bars.
 Returns the /session envelope plus session_id, cache, and data:
@@ -862,6 +869,7 @@ Returns the /session envelope plus session_id, cache, and data:
 }
 }
 `
+When the store holds a feed whose newest bar predates the requested window (for example, one last updated two months ago), the engine refetches it and closes the gap before binding, instead of evaluating the stale bars. Only a store that is also too short after the refresh falls through to 409. Set PYNE_PERSIST_FEEDS=0 to disable this refresh.
 When the store holds fewer than history_bars bars it returns 409 DATA_MISS with have and need rather than silently evaluating a short history:
 `json
 { "status": "miss", "code": "DATA_MISS", "have": 0, "need": 50 }
@@ -889,6 +897,7 @@ Storage
 | Directory | PYNE_DATA_DIR, default data/ |
 | Identity | exchange\|market\|SYMBOL\|interval |
 | Upsert key | unix-second time; later write wins |
+| Feed registry | requested_feeds in the same SQLite file |
 The store writes through a single connection, so the data plane has the same single-worker constraint as live sessions (GUNICORN_WORKERS=1). Serving it from more than one worker without a shared volume will silently split history.
 Failure modes
 | Symptom | Code / status | Cause | Fix |
@@ -904,9 +913,10 @@ Failure modes
 Internals (map)
 | Path | Role |
 | ----------------------------- | ----------------------------------------------------- |
-| backend/datastore/series.py | SQLite OHLCV store, SeriesKey, upsert/window/status |
+| backend/datastore/series.py | SQLite OHLCV store, SeriesKey, upsert/window/status, requested_feeds registry |
 | backend/datastore/live.py | Session series binding + sync_session |
-| backend/api/data_series.py | /data/series* routes, CCXT page walk |
+| backend/api/data_series.py | /data/series* routes, CCXT page walk, stale-feed refresh and gap backfill |
+| backend/api/gap_healer.py | Background sweep healing holes, including dormant registered feeds |
 | backend/app.py | /data/session, /data/session//tick |
 | backend/api/datafeed.py` | Shared CCXT provider + candle mapping |
 See also
@@ -1612,6 +1622,8 @@ GET /stats
 "gauges": { "sessions.active": 1, "sessions.capacity": 64, "http.in_flight": 0 },
 "compile_cache": { "source_entries": 2, "ir_entries": 1, "has_numba": true, … },
 "sessions": { "sessions": 1, "max_sessions": 64, "ttl_seconds": 900.0 },
+"gap_healer": { "enabled": true, "armed": true, "sweeps": 12, "filled": 3, "last_sweep_at": 1791968280, "sweep_s": 60.0 },
+"feeds": { "persist": true, "requested": 17 },
 "notes": "in-process counters; reset on worker restart"
 }
 `
@@ -1623,6 +1635,14 @@ Three metric kinds
 | latencies | {count, total_ms, avg_ms, min_ms, max_ms, p50_ms, p95_ms} | Percentiles come from a bounded reservoir of the last 512 samples per metric, so they describe recent behaviour, not the whole run. |
 | gauges | number | Last value — in-flight requests, active sessions, cache entries. |
 Metric names are dotted (run.total, delta.bars_appended, http.request) so the payload groups naturally.
+Standalone sections
+Besides the three metric kinds, the payload carries a few pre-aggregated objects:
+| Section | Contents |
+| --------------- | -------------------------------------------------------------------------------- |
+| compile_cache | Live engine cache sizes and whether Numba is present |
+| sessions | Live-session store size, capacity and TTL |
+| gap_healer | Background hole-healer state: enabled, armed, sweeps, filled, last_sweep_at, sweep_s |
+| feeds | Requested-feeds registry: persist (PYNE_PERSIST_FEEDS state) and requested (feeds recorded) |
 What is tracked
 | Namespace | Examples |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -3824,6 +3844,8 @@ Environment variables
 | PYNE_RUNNER | 0 | Optional hosted runner (docs). 1 enables /scripts + /cron/ |
 | PYNE_RUNNER_SCHEDULER | 0 | In-process bar-close poll. Prefer GUNICORN_WORKERS=1 when on |
 | PYNE_RUNNER_DB | /data/runner.db | SQLite on the api_data volume |
+| PYNE_PERSIST_FEEDS | 1 | Remember requested feeds; refresh stale ones and close gaps on request (0 disables) |
+| PYNE_FEED_BACKFILL_MAX_PAGES | 50 | Max 2,500-bar pages backfilled per request when closing a gap |
 | REDIS_URL | empty in prod; compose dev default redis://redis:6379/0 | Required when STORE_BACKEND=redis |
 | GUNICORN_WORKERS / GUNICORN_THREADS / GUNICORN_TIMEOUT | 1 / 100 / 120 (entrypoint + prod compose; worker class hard-pinned gthread) | Prod entrypoint knobs |
 | GUNICORN_BIND | 0.0.0.0:${PORT} | Optional gunicorn bind override |
@@ -6334,7 +6356,7 @@ Transport: PYNE_MCP_TRANSPORT (stdio default, sse, streamable-http) plus PYNE_MC
 Invariants & edge cases
 No disk writes (format / convert return source).
 pyne_run is the CLI compile + synthetic bars path. pyne_execute is Runtime.run (interpret / compile / auto, caller OHLCV, timeout).
-pyne_download_builtins is retained for catalog compatibility and fails closed with kind=unsupported (pine-facade download removed); it does not write files.
+pyne_download_builtins lists pine-facade templates; it does not write files.
 Hover / complete / signature reuse LSP handlers; they need lsprotocol (pulled in by [mcp]).
 Worked examples
 `text
@@ -7746,7 +7768,7 @@ CLI parity
 | pyne_run | pyne run | synthetic OHLCV, compile pipeline |
 | pyne_optimize | pyne optimize | space object or space_json |
 | pyne_data | pyne data | default provider mock |
-| pyne_download_builtins | pyne download-builtins --list | removed — fails closed (no network call) |
+| pyne_download_builtins | pyne download-builtins --list | removed — fails closed |
 | pyne_runner_deploy | pyne runner deploy | POST /scripts |
 | pyne_runner_list | pyne runner list | |
 | pyne_runner_show | pyne runner show | |

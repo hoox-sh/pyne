@@ -1,3 +1,9 @@
+## [Unreleased]
+
+### Added
+
+- **Requested feeds are persisted and stale feeds are backfilled on request.** The engine records every feed a client asks for (`exchange|market|SYMBOL|interval`) in a new `requested_feeds` table in the series store. A request that matches a stored feed whose newest bar predates the requested window — e.g. one last updated two months ago — no longer binds to or serves the stale window: the engine refetches from the venue and closes the hole between the stored tip and now before serving. Holes left by earlier fetches are closed the same way (`PYNE_FEED_BACKFILL_MAX_PAGES`, default 50 pages of ≤2,500 bars), `POST /data/series/fetch` reports the work as `backfilled`, the background gap healer now also sweeps registered-but-dormant feeds, and `GET /stats` exposes the registry under `feeds`. Deleting a series via `DELETE /data/series` drops its registry entry. Set `PYNE_PERSIST_FEEDS=0` to restore the previous forget-after-request behavior. Pinned by `tests/test_feed_registry.py`.
+
 ## [0.7.8] — 2026-12-17
 
 ### Fixed

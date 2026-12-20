@@ -87,6 +87,17 @@ Every route takes the same four fields. `market` is optional and defaults to `sp
 
 Responses echo the normalized key text, e.g. `binance|spot|BTC/USDT|1h`.
 
+## Requested feeds and stale gaps
+
+The engine remembers every feed a client asks for. `/data/series/fetch`, `/data/series/provide`, `POST /data/session` and the live-subscribe path all record the key in a `requested_feeds` table alongside `bars` in the same SQLite file. Recording is governed by `PYNE_PERSIST_FEEDS` (default `1`; set to `0` to restore the old forget-after-request behavior).
+
+Two guarantees follow from keeping the registry (both disabled when `PYNE_PERSIST_FEEDS=0`):
+
+- **A request never silently binds to an ancient window.** When a stored feed exists but its newest bar is older than the requested `history_bars` window — say the feed was last updated two months ago — `POST /data/session` and the subscribe path refetch from the venue before binding instead of evaluating two-month-old bars. `/data/series/fetch` reports how many backfill pages it wrote as `backfilled`.
+- **Gaps close themselves.** A fetch persists old and new data on opposite sides of a hole (e.g. bars from last year plus today's window). The hole is closed page by page — bounded by `PYNE_FEED_BACKFILL_MAX_PAGES` (default `50`; one page is at most 2,500 bars) — on the request itself, and the background gap healer also keeps registered-but-dormant feeds on its healing list (recently written series still take priority, and the per-sweep cap applies). A feed that stays continuous costs one indexed lookup per request.
+
+The registry entry is dropped when you `DELETE /data/series` for the key, so an explicit purge is not undone by the healer. Registry size is visible under `feeds` in `GET /stats`.
+
 ## Interface surface
 
 <Note>
@@ -143,8 +154,10 @@ Walk CCXT `fetch_ohlcv` pages forward from `now - history_bars` and persist. `hi
 
 ```json
 { "status": "success", "key": "binance|spot|BTC/USDT|1h",
-  "fetched": 5000, "count": 5000, "oldest": …, "newest": … }
+  "fetched": 5000, "count": 5000, "oldest": …, "newest": …, "backfilled": 0 }
 ```
+
+`backfilled` counts the backfill pages (≤2,500 bars each) written to close holes between previously stored bars and the fresh window; see [Requested feeds and stale gaps](#requested-feeds-and-stale-gaps).
 
 ### `POST /data/session`
 
@@ -165,6 +178,8 @@ Returns the `/session` envelope plus `session_id`, `cache`, and `data`:
     }
 }
 ```
+
+When the store holds a feed whose newest bar predates the requested window (for example, one last updated two months ago), the engine refetches it and closes the gap before binding, instead of evaluating the stale bars. Only a store that is also too short after the refresh falls through to `409`. Set `PYNE_PERSIST_FEEDS=0` to disable this refresh.
 
 When the store holds fewer than `history_bars` bars it returns `409 DATA_MISS` with `have` and `need` rather than silently evaluating a short history:
 
@@ -203,6 +218,7 @@ The response adds `appended`, `forming`, and `unchanged`:
 | Directory  | `PYNE_DATA_DIR`, default `data/`            |
 | Identity   | `exchange\|market\|SYMBOL\|interval`        |
 | Upsert key | unix-second `time`; later write wins        |
+| Feed registry | `requested_feeds` in the same SQLite file |
 
 The store writes through a single connection, so the data plane has the same **single-worker** constraint as live sessions (`GUNICORN_WORKERS=1`). Serving it from more than one worker without a shared volume will silently split history.
 
@@ -223,9 +239,10 @@ The store writes through a single connection, so the data plane has the same **s
 
 | Path                          | Role                                                  |
 | ----------------------------- | ----------------------------------------------------- |
-| `backend/datastore/series.py` | SQLite OHLCV store, `SeriesKey`, upsert/window/status |
+| `backend/datastore/series.py` | SQLite OHLCV store, `SeriesKey`, upsert/window/status, `requested_feeds` registry |
 | `backend/datastore/live.py`   | Session ↔ series binding + `sync_session`             |
-| `backend/api/data_series.py`  | `/data/series*` routes, CCXT page walk                |
+| `backend/api/data_series.py`  | `/data/series*` routes, CCXT page walk, stale-feed refresh and gap backfill |
+| `backend/api/gap_healer.py`   | Background sweep healing holes, including dormant registered feeds |
 | `backend/app.py`              | `/data/session`, `/data/session/<id>/tick`            |
 | `backend/api/datafeed.py`     | Shared CCXT provider + candle mapping                 |
 

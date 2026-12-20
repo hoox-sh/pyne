@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-23T14:38:45.070Z",
+  "generatedAt": "2026-12-20T10:19:29.588Z",
   "site": "https://hoox.sh",
   "repository": "https://github.com/hoox-sh/pyne",
   "products": {
@@ -15,7 +15,22 @@
       "agents": {
         "llms": "docs/pyne/llms.txt",
         "llm": "docs/pyne/llm.txt",
-        "bytes": 794434
+        "bytes": 797681
+      }
+    },
+    "axis": {
+      "name": "AXIS",
+      "docs": "https://hoox.sh/axis/docs",
+      "marketing": "https://hoox.sh/axis",
+      "pdfs": {},
+      "llm": "/axis/docs/llm.txt",
+      "llms": "/axis/docs/llms.txt",
+      "exportLlm": "/exports/axis-llm.txt",
+      "exportLlms": "/exports/axis-llms.txt",
+      "agents": {
+        "llms": "../axis/docs/llms.txt",
+        "llm": "../axis/docs/llm.txt",
+        "bytes": 471877
       }
     }
   }

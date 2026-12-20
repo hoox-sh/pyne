@@ -7,7 +7,7 @@ tags: [api, doc, docs, pyne]
 status: stable
 generated:
   by: process:axis-okf/1
-  at: 2026-11-23T12:58:39Z
+  at: 2026-12-20T10:20:25Z
 sources:
   - id: tree
     resource: "docs/pyne/api/endpoints/data-plane.mdx"
@@ -25,6 +25,7 @@ Repo path `docs/pyne/api/endpoints/data-plane.mdx`.
 - Abstract
 - Conceptual model
 - Series key
+- Requested feeds and stale gaps
 - Interface surface
   - GET /data/series
   - GET /data/series/bars
