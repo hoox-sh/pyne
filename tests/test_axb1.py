@@ -802,3 +802,16 @@ def test_resubscribe_without_encoding_overwrites_state():
     assert isinstance(capture.frames[-1], bytes)
     conn.handle_dict(_subscribe())
     assert isinstance(capture.frames[-1], dict)
+
+
+def test_packaged_vectors_match_repo_vectors():
+    """The MCP image bundles a copy of the vectors; it must not drift."""
+    import json
+
+    repo = json.loads((Path(__file__).parent / "data" / "axb1-vectors.json").read_text(encoding="utf-8"))
+    packaged = json.loads(
+        (Path(__file__).parent.parent / "src" / "pynescript" / "mcp" / "data" / "axb1-vectors.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert packaged == repo

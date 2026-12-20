@@ -144,6 +144,8 @@ logs/
 data/
 # Engine package (external feed) is source, not runtime data
 !backend/data/
+# MCP golden vectors shipped in the wheel (wheel tests pin them against tests/data)
+!src/pynescript/mcp/data/
 *.log
 # TradingView Pine Logs exports are test fixtures, not runtime logs.
 !tests/fixtures/tv_goldens/**/*.log

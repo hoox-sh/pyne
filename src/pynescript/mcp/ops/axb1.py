@@ -43,7 +43,11 @@ from pynescript.runtime import axb1
 
 
 def bundled_vectors_path() -> Path | None:
-    """Repo-bundled golden vectors (editable checkout) or ``None``."""
+    """Bundled golden vectors — the copy shipped inside the wheel, falling back
+    to the repo checkout (``tests/data``) during development."""
+    packaged = Path(pynescript.__file__).resolve().parent / "mcp" / "data" / "axb1-vectors.json"
+    if packaged.is_file():
+        return packaged
     root = Path(pynescript.__file__).resolve().parents[2]
     candidate = root / "tests" / "data" / "axb1-vectors.json"
     return candidate if candidate.is_file() else None

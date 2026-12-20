@@ -54,7 +54,9 @@ datafeed = [
 # Numba JIT path for Runtime.run(mode="compile"|"auto") / AXIS Execution mode
 compile = ["numpy>=1.26.0", "numba>=0.59.0"]
 # MCP server (stdio default; sse / streamable-http via PYNE_MCP_TRANSPORT).
-mcp = ["mcp>=2.0,<3", "lsprotocol>=2024.0.0"]
+# numpy is required: the compile pipeline (pyne_run / pyne_compile / pyne_parity)
+# imports it at module import time — without it every compile-family tool dies.
+mcp = ["mcp>=2.0,<3", "lsprotocol>=2024.0.0", "numpy>=1.26.0"]
 # Pro API stack (Flask + compile path + optional Redis key store)
 pro = [
     "flask>=3.0.0",

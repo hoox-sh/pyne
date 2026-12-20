@@ -213,7 +213,7 @@ LABEL org.opencontainers.image.title="pynescript-lsp" \
 ENTRYPOINT ["pyne-lsp"]
 
 # ---------------------------------------------------------------------------
-# MCP builder: package + [mcp] only (uvicorn comes in with the mcp SDK).
+# MCP builder: package + [mcp] (uvicorn comes in with the mcp SDK; numpy is in [mcp]).
 # No Flask / matplotlib / ccxt — runner tools hit PYNE_API_URL.
 # ---------------------------------------------------------------------------
 FROM base-os AS mcp-builder
