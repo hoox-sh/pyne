@@ -563,6 +563,89 @@ def test_tune_ccxt_public_urls() -> None:
     assert tune_ccxt_public_urls(SimpleNamespace(), "binance") is None
 
 
+def test_tune_ccxt_public_urls_rewrites_spot_ws_mirror_only() -> None:
+    """The live-hub streaming path must survive the same geo-block as REST.
+
+    stream.binance.com refuses the WS upgrade from restricted regions; the
+    vision mirror (data-stream.binance.vision) serves the same public kline
+    streams. Futures / options / ws-api hosts must stay untouched.
+    """
+    from pynescript.util.data import tune_ccxt_public_urls
+
+    ex = SimpleNamespace(
+        options={},
+        urls={
+            "api": {
+                "public": "https://api.binance.com/api/v3",
+                "ws": {
+                    "spot": "wss://stream.binance.com:9443/ws",
+                    "margin": "wss://stream.binance.com:9443/ws",
+                    "future": "wss://fstream.binance.com/ws",
+                },
+            }
+        },
+    )
+    tune_ccxt_public_urls(ex, "binance")
+    ws = ex.urls["api"]["ws"]
+    assert ws["spot"] == "wss://data-stream.binance.vision/ws"
+    assert ws["margin"] == "wss://data-stream.binance.vision/ws"
+    assert ws["future"] == "wss://fstream.binance.com/ws"
+
+
+def test_ccxt_pro_feed_fetch_ohlcv_poll_fallback() -> None:
+    """CCXTProDataFeed.fetch_ohlcv is the live-hub poll fallback contract.
+
+    ExchangeFeed._poll_loop awaits feed.fetch_ohlcv(...) when streaming is
+    unavailable; the method must exist on the real feed (an AttributeError
+    here silently killed every poll batch) and cache the newest candle.
+    """
+    from pynescript.util.datafeed import CCXTProDataFeed
+    from pynescript.util.datafeed import DataFeed
+
+    feed = CCXTProDataFeed(exchange="binance")
+
+    class _StubExchange:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, int | None]] = []
+
+        async def fetch_ohlcv(self, symbol, timeframe="1m", limit=None):
+            self.calls.append((symbol, timeframe, limit))
+            return [[1797867000000, 1.0, 2.0, 0.5, 1.5, 10.0]]
+
+    async def _stub_get_exchange(self):
+        return _StubExchange()
+
+    import asyncio
+
+    async def run():
+        feed._exchange = _StubExchange()
+        rows = await feed.fetch_ohlcv("BTC/USDT", "1m", limit=2)
+        assert rows and rows[0][4] == 1.5
+        cached = feed.poll_ohlcv("BTC/USDT", "1m")
+        assert cached is not None and cached[4] == 1.5
+
+    asyncio.run(run())
+
+    # ABC default: a feed without a REST leg contributes nothing, never raises.
+    class _NoRest(DataFeed):
+        async def watch_ohlcv(self, symbol, timeframe="1m"):
+            yield []
+
+        async def watch_ticker(self, symbol):
+            yield {}
+
+        async def watch_order_book(self, symbol, limit=20):
+            yield {}
+
+        async def watch_trades(self, symbol, limit=100):
+            yield []
+
+    async def run_default():
+        assert await _NoRest().fetch_ohlcv("BTC/USDT", "1m") == []
+
+    asyncio.run(run_default())
+
+
 def test_yahoo_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
     from pynescript.util.data import DataProviderError
     from pynescript.util.data import YahooFinanceProvider

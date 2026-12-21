@@ -149,6 +149,16 @@ class DataFeed(ABC):
         """
         return None
 
+    async def fetch_ohlcv(self, symbol: str, timeframe: str = "1m", limit: int | None = None) -> list[Any]:
+        """One-shot REST OHLCV poll (candles the streaming path missed).
+
+        Used by the Pro API live hub when a venue has no CCXT Pro streaming
+        (or it is unreachable): ``ExchangeFeed._poll_loop`` calls this every
+        few seconds. Default is an empty list — feeds without a REST leg
+        simply contribute nothing to the poll fallback.
+        """
+        return []
+
     async def __aenter__(self) -> DataFeed:
         return self
 
@@ -512,6 +522,22 @@ class CCXTProDataFeed(DataFeed):
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         await self.close()
+
+    async def fetch_ohlcv(self, symbol: str, timeframe: str = "1m", limit: int | None = None) -> list[Any]:
+        """One-shot REST OHLCV fetch — the live-hub poll fallback.
+
+        ``ExchangeFeed._poll_loop`` calls this when streaming is unavailable
+        (a venue without CCXT Pro support, or a geo-blocked WS host that the
+        binance.vision mirror cannot serve). REST goes through the tuned public
+        host, so it works from restricted regions where the WS upgrade is
+        refused. Caches the newest candle for :meth:`poll_ohlcv`.
+        """
+        exchange = await self._get_exchange()
+        ohlcv = await exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+        out = list(ohlcv or [])
+        if out:
+            self._cache_ohlcv_bars(symbol, timeframe, out)
+        return out
 
     # --- Sync convenience methods for compatibility with sync evaluator / request.* ---
     def fetch_latest_ohlcv(self, symbol: str, timeframe: str = "1m", limit: int = 1) -> list[Any]:

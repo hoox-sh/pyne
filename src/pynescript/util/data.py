@@ -467,6 +467,9 @@ class AlphaVantageProvider(DataProvider):
 # Spot market-data CDN. api.binance.com / fapi.binance.com return HTTP 451
 # from restricted regions (e.g. US VPS). Vision serves public klines + exchangeInfo.
 _BINANCE_PUBLIC_HOST = "https://data-api.binance.vision"
+# Public market-data WS mirror of stream.binance.com (same 451 from restricted
+# regions). wss://data-stream.binance.vision serves the same public streams.
+_BINANCE_PUBLIC_WS_HOST = "wss://data-stream.binance.vision"
 
 
 def normalize_ccxt_symbol(exchange_name: str, symbol: str) -> str:
@@ -497,10 +500,13 @@ def geo_block_message(exchange_name: str, err: BaseException) -> str | None:
 
 
 def tune_ccxt_public_urls(exchange: Any, exchange_name: str) -> None:
-    """Retarget geo-blocked public REST hosts (Binance spot → data-api.binance.vision).
+    """Retarget geo-blocked public REST + WS hosts (Binance spot → binance.vision).
 
-    Does not touch futures (fapi/dapi) hosts. Call after constructing the CCXT
-    instance. Safe no-op for other venues.
+    api.binance.com answers HTTP 451 and stream.binance.com refuses the WS
+    upgrade from restricted regions (e.g. US VPS); the vision mirrors serve the
+    same public klines, exchangeInfo and kline streams. Does not touch futures
+    (fapi/dapi) hosts or authenticated user-data streams. Call after
+    constructing the CCXT instance. Safe no-op for other venues.
     """
     name = str(exchange_name or "").lower().strip()
     if name != "binance":
@@ -525,6 +531,17 @@ def tune_ccxt_public_urls(exchange: Any, exchange_name: str) -> None:
             parsed = urlparse(val)
             if parsed.scheme == "https" and parsed.hostname == "api.binance.com":
                 api[key] = val.replace("https://api.binance.com", _BINANCE_PUBLIC_HOST, 1)
+        elif key == "ws" and isinstance(val, dict):
+            # ccxt keeps the per-market WS bases in urls['api']['ws'][spot|margin|…].
+            # Retarget only the spot/margin kline mirror (stream.binance.com);
+            # futures (fstream/dstream) hosts are untouched.
+            for sub, ws_url in list(val.items()):
+                if not isinstance(ws_url, str):
+                    continue
+                parsed = urlparse(ws_url)
+                if parsed.scheme == "wss" and parsed.hostname == "stream.binance.com":
+                    rest = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                    val[sub] = f"{_BINANCE_PUBLIC_WS_HOST}{rest}"
     urls["api"] = api
 
 
