@@ -443,6 +443,107 @@ def test_map_script_delta_with_times_and_interval_becomes_plot_tip_in_full_mode(
     assert out[5] == int(axb1.Axb1Opcode.PLOT_TIP)
 
 
+def test_library_backed_live_delta_is_binary_plot_tip():
+    """A stateful UDT library script (AXIS EMA shape) stays binary on live ticks.
+
+    The live session must receive the library source (AXIS sends it in the
+    subscribe payload). With it the forming-bar tip is finite and the delta
+    maps to AXB1 PLOT_TIP; without it PYNE resolves the import to an empty
+    stub, the tip is ``None``, and the frame falls back to JSON.
+    """
+    from backend.app import _delta_envelope
+    from backend.datastore import live as data_live
+    from backend.datastore.series import make_key
+    from pynescript.runtime.host import Runtime
+
+    lib_src = """//@version=6
+library("AxisMa")
+export type State
+    float value
+    int len
+export newState(int len) => State.new(na, len)
+export method feed(State this, float src) =>
+    float out = na
+    if na(src)
+        out := this.value
+    else if not na(this.value)
+        this.value := 0.5 * src + 0.5 * this.value
+        out := this.value
+    else
+        this.value := src
+        out := this.value
+    out
+"""
+    script = """//@version=6
+indicator("AXIS EMA-like", overlay=true)
+import axis/AxisMa/1 as chain
+len = input.int(3, "Length", minval=1)
+src = input.source(close, "Source")
+var chain.State st = chain.newState(len)
+out = st.feed(src)
+plot(out, "EMA", color=#6366f1, linewidth=2)
+"""
+    interval = 300
+    bars = [
+        {
+            "time": 1_700_000_000 + i * interval,
+            "open": 100.0 + i * 0.1,
+            "high": 101.0 + i * 0.1,
+            "low": 99.0 + i * 0.1,
+            "close": 100.5 + i * 0.1,
+            "volume": 10.0,
+        }
+        for i in range(30)
+    ]
+    forming = dict(bars[-1])
+    forming["time"] = bars[-1]["time"] + interval
+    forming["close"] += 1.0
+    retick = dict(forming)
+    retick["close"] += 0.5
+    key = make_key("binance", "BTCUSDT", "5m", "spot")
+    libraries = [{"namespace": "axis", "name": "AxisMa", "version": 1, "source": lib_src}]
+
+    def _live_delta(libs):
+        runtime = Runtime(symbol="BTCUSDT")
+        session = runtime.create_session(script, bars, libraries=libs, mode="interpret")
+        binding = data_live.bind_session(session, key, bars[-1])
+        out_frames = []
+        for seq, (bar, now_s) in enumerate([(forming, forming["time"] + 1), (retick, forming["time"] + 2)], start=1):
+            outcome = data_live.sync_session(session, binding, [bar], now_s)
+            envelope = _delta_envelope(outcome.result, "eng-1", {}, 1)
+            assert envelope is not None and "delta" in envelope
+            delta = make_delta(
+                "eng-1",
+                seq,
+                int(envelope["delta"]["base_index"]),
+                int(envelope["delta"]["count"]),
+                int(envelope["delta"]["tail_len"]),
+                0,
+                "sub-1",
+                forming=bool(outcome.forming),
+                plots=envelope.get("plots"),
+                series=envelope.get("series"),
+                times=envelope.get("times"),
+                interval="5m",
+            )
+            out_frames.append((envelope, delta))
+        return out_frames
+
+    for envelope, delta in _live_delta(libraries):
+        tip = envelope["series"]["EMA"][-1]
+        assert isinstance(tip, float) and tip == tip  # finite, not None/NaN
+        out = map_live_frame(delta, mode="full")
+        assert isinstance(out, bytes)
+        assert out[:4] == b"AXB1"
+        assert out[5] == int(axb1.Axb1Opcode.PLOT_TIP)
+
+    # Control: missing libraries (the pre-fix AXIS live subscribe payload)
+    # resolves to an empty stub -> null tip -> JSON fallback, never PLOT_TIP.
+    for envelope, delta in _live_delta(None):
+        assert envelope["series"]["EMA"][-1] is None
+        assert map_live_frame(delta, mode="full") is None
+
+
 def test_map_empty_script_delta_becomes_zero_tip_plot_tip_in_full_mode():
     payload = {
         "base_index": 9504,
